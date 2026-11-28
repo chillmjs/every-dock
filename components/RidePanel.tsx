@@ -1,0 +1,206 @@
+'use client';
+import { useMemo, useState } from 'react';
+import { gmaps, tripLinks } from '@/lib/planner';
+import { instruction, tidySteps } from '@/lib/directions';
+import { clamp, fmtDist, fmtDur, mi, norm, plural } from '@/lib/format';
+import { haversine } from '@/lib/geo';
+import type { AreaProgress, LatLon, Plan, Prefs, StartPoint, Station } from '@/lib/types';
+
+interface Props {
+  stations: Station[]; live: boolean; areas: AreaProgress[]; start: StartPoint | null; plan: Plan | null; prefs: Prefs; planning: boolean; me: LatLon | null;
+  onPrefs: (p: Partial<Prefs>) => void; onStart: (s: StartPoint) => void; onLocate: () => void; onPlan: () => void; onReplanFromMe: () => void;
+  onToggleDone: (id: string) => void; onClear: () => void; onFocusStop: (p: LatLon) => void;
+}
+
+const TAX = 1.08875; // NYC sales tax on rides
+
+export default function RidePanel(p: Props) {
+  const { plan, prefs, stations } = p;
+  const [q, setQ] = useState<string | null>(null);
+  const [hi, setHi] = useState(0);
+  const byId = useMemo(() => new Map(stations.map((s) => [s.id, s])), [stations]);
+
+  const sugg = useMemo(() => {
+    if (q == null || !q.trim()) return [];
+    const nq = norm(q), words = nq.split(' ');
+    return stations
+      .filter((s) => words.every((w) => s.key.includes(w)))
+      .map((s) => ({ s, score: (s.key.startsWith(nq) ? 0 : 1) + (p.start ? haversine(p.start, s) / 1e6 : 0) }))
+      .sort((a, b) => a.score - b.score).slice(0, 8).map((x) => x.s);
+  }, [q, stations, p.start]);
+  const pick = (s: Station) => { p.onStart({ lat: s.lat, lon: s.lon, label: s.name, sid: s.id }); setQ(null); };
+
+  const startDock = p.start?.sid ? byId.get(p.start.sid) : undefined;
+  const sortedAreas = useMemo(() => [...p.areas].filter((a) => a.done < a.total).sort((a, b) => a.area.name.localeCompare(b.area.name)), [p.areas]);
+
+  /* plan numbers */
+  const done = new Set(plan?.done ?? []);
+  const curIdx = plan ? plan.stops.findIndex((s) => !done.has(s.id)) : -1;
+  const rideSec = plan ? plan.legs.reduce((a, l) => a + l.dur, 0) : 0;
+  const dist = plan ? plan.legs.reduce((a, l) => a + l.dist, 0) : 0;
+  const legCost = (dur: number) => Math.ceil(dur / 60) * prefs.rate * TAX;
+  const cost = plan ? plan.legs.reduce((a, l) => a + legCost(l.dur), 0) : 0;
+  const cur = plan && curIdx >= 0 ? plan.stops[curIdx] : null;
+  const curFrom = plan && curIdx >= 0 ? (curIdx === 0 ? plan.start : plan.stops[curIdx - 1]) : null;
+  const curStation = cur ? byId.get(cur.id) : undefined;
+  const areaName = (id: string) => p.areas.find((a) => a.area.id === id)?.area.name;
+
+  return (
+    <div className="view on">
+      {plan && cur && curFrom && (
+        <div className="next">
+          <div className="eyebrow">Next stop · {curIdx + 1} of {plan.stops.length}</div>
+          <div className="nm">{cur.name}</div>
+          <div className="meta">
+            {fmtDist(plan.legs[curIdx].dist)} · {fmtDur(plan.legs[curIdx].dur)} by bike
+            {curStation && p.live && curStation.docks != null && <> · {curStation.docks === 0 ? <b>full right now</b> : plural(curStation.docks, 'open dock')}</>}
+          </div>
+          <div className="acts">
+            <a href={gmaps(p.me ?? curFrom, cur)} target="_blank" rel="noopener noreferrer">Navigate ↗</a>
+            <button type="button" onClick={() => p.onToggleDone(cur.id)}>Got it ✓</button>
+          </div>
+          <div className="bar"><i style={{ width: `${(plan.done.length / plan.stops.length) * 100}%` }} /></div>
+        </div>
+      )}
+      {plan && curIdx === -1 && plan.stops.length > 0 && (
+        <div className="next">
+          <div className="eyebrow">Loop complete</div>
+          <div className="nm">{plural(plan.stops.length, 'new dock')} in the bag 🎉</div>
+          <div className="acts"><button type="button" onClick={p.onReplanFromMe} style={{ gridColumn: '1/-1' }}>Next loop from here</button></div>
+        </div>
+      )}
+
+      <div className="field">
+        <label className="lab" htmlFor="startInput">Start from</label>
+        <div className="searchwrap">
+          <input id="startInput" placeholder="Search a dock or tap the map" autoComplete="off" enterKeyHint="search" spellCheck={false}
+            value={q ?? p.start?.label ?? ''} onFocus={(e) => { setQ(''); e.currentTarget.select(); }} onBlur={() => setTimeout(() => setQ(null), 150)}
+            onChange={(e) => { setQ(e.target.value); setHi(0); }}
+            onKeyDown={(e) => {
+              if (e.key === 'ArrowDown') { e.preventDefault(); setHi((h) => Math.min(h + 1, sugg.length - 1)); }
+              else if (e.key === 'ArrowUp') { e.preventDefault(); setHi((h) => Math.max(h - 1, 0)); }
+              else if (e.key === 'Enter' && sugg[hi]) { e.preventDefault(); pick(sugg[hi]); (e.target as HTMLInputElement).blur(); }
+              else if (e.key === 'Escape') (e.target as HTMLInputElement).blur();
+            }}
+            role="combobox" aria-expanded={sugg.length > 0} aria-controls="sugg" aria-autocomplete="list" />
+          <button type="button" className="chipbtn" onClick={p.onLocate}>◎ Me</button>
+          {sugg.length > 0 && (
+            <ul className="sugg" id="sugg" role="listbox">
+              {sugg.map((s, i) => (
+                <li key={s.id} role="option" aria-selected={i === hi} onMouseDown={(e) => { e.preventDefault(); pick(s); }}>
+                  <span>{s.name}</span><small>{areaName(s.hood) ?? ''}</small>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+        <div className="startinfo">
+          {startDock ? (p.live && startDock.bikes != null ? `${plural(startDock.bikes, 'bike')} here now (${startDock.ebikes} e-bikes)` : areaName(startDock.hood) ?? '') : p.start?.label === 'My location' ? 'Starting from where you are' : ''}
+        </div>
+      </div>
+
+      <div className="field two-col">
+        <div>
+          <label className="lab" htmlFor="nStops">New docks</label>
+          <div className="stepper">
+            <button type="button" aria-label="Fewer stops" onClick={() => p.onPrefs({ n: clamp(prefs.n - 1, 1, 40) })}>−</button>
+            <input id="nStops" type="number" inputMode="numeric" min={1} max={40} value={prefs.n}
+              onChange={(e) => p.onPrefs({ n: clamp(Math.round(+e.target.value || 1), 1, 40) })} />
+            <button type="button" aria-label="More stops" onClick={() => p.onPrefs({ n: clamp(prefs.n + 1, 1, 40) })}>+</button>
+          </div>
+        </div>
+        <div>
+          <label className="lab" htmlFor="endMode">Finish</label>
+          <select id="endMode" value={prefs.end} onChange={(e) => p.onPrefs({ end: e.target.value as Prefs['end'] })}>
+            <option value="open">At last dock</option><option value="loop">Back at start</option>
+          </select>
+        </div>
+      </div>
+      <div className="field">
+        <label className="lab" htmlFor="areaSel">Where</label>
+        <select id="areaSel" value={prefs.area} onChange={(e) => p.onPrefs({ area: e.target.value })}>
+          <option value="">Anywhere near my start</option>
+          {sortedAreas.map((a) => <option key={a.area.id} value={a.area.id}>{a.area.name}, {a.area.boro} ({a.total - a.done} left)</option>)}
+        </select>
+      </div>
+      <details className="field opts">
+        <summary>Options</summary>
+        <label className="chk"><input type="checkbox" checked={prefs.skipFull} onChange={(e) => p.onPrefs({ skipFull: e.target.checked })} /> Skip docks that are full right now (you can&apos;t dock there)</label>
+        <label className="chk"><input type="checkbox" checked={prefs.nj} onChange={(e) => p.onPrefs({ nj: e.target.checked })} /> Include Jersey City &amp; Hoboken</label>
+        <label className="chk"><input type="checkbox" checked={prefs.ebike} onChange={(e) => p.onPrefs({ ebike: e.target.checked })} /> Show e-bike cost</label>
+        <label className="lab" htmlFor="rate">Your e-bike rate ($/min)</label>
+        <input id="rate" type="number" step="0.01" min="0" inputMode="decimal" value={prefs.rate} onChange={(e) => p.onPrefs({ rate: Math.max(0, +e.target.value || 0) })} />
+      </details>
+      <button type="button" className="pri big" onClick={p.onPlan} disabled={p.planning}>
+        {p.planning ? <><span className="spin" />Finding the fastest route…</> : plan ? 'Plan a new route' : 'Plan my route'}
+      </button>
+
+      {plan && (
+        <>
+          <div className="sum">
+            <div className="kpis">
+              <div><b>{plan.stops.length}</b><span>new docks</span></div>
+              <div><b>{mi(dist).toFixed(1)}</b><span>miles</span></div>
+              <div><b>{Math.round((rideSec + plan.stops.length * 60) / 60)}</b><span>minutes</span></div>
+            </div>
+            <p className="how">
+              {plan.loop ? 'Loop from ' : 'From '}<b>{plan.start.label}</b>{plan.area && areaName(plan.area) ? <> in <b>{areaName(plan.area)}</b></> : null}. {fmtDur(rideSec)} riding plus about a minute at each dock.{' '}
+              Classic bike <b>$0</b>, because each leg is its own ride under 45 minutes.{prefs.ebike && prefs.rate > 0 && <> E-bike every leg about <b>${cost.toFixed(2)}</b>.</>}
+            </p>
+            {plan.approx && <div className="warn">The bike-routing server didn&apos;t answer, so stops are ordered by straight-line distance. Navigate still gives real directions.</div>}
+            <div className="acts2">
+              {tripLinks(plan).map((u, i, all) => <a key={u} href={u} target="_blank" rel="noopener noreferrer">Whole trip{all.length > 1 ? ` ${i + 1}/${all.length}` : ''} ↗</a>)}
+              <button type="button" onClick={p.onReplanFromMe}>Re-plan from me</button>
+              <button type="button" onClick={p.onClear}>Clear</button>
+            </div>
+            <p className="how">At each stop, dock until the light turns green. That ends the ride, so the dock counts. Then undock and keep going.</p>
+          </div>
+
+          {plan.stops.map((stop, i) => {
+            const l = plan.legs[i], s = byId.get(stop.id), isDone = done.has(stop.id), from = i === 0 ? plan.start : plan.stops[i - 1];
+            const steps = tidySteps(l.steps);
+            return (
+              <article key={stop.id} className={`leg${isDone ? ' done' : ''}${i === curIdx ? ' cur' : ''}`}>
+                <header onClick={() => p.onFocusStop(stop)}>
+                  <span className="num">{isDone ? '✓' : i + 1}</span>
+                  <span className="nm">{stop.name}</span>
+                  <span className="meta">{plan.approx ? '~' : ''}{fmtDist(l.dist)}<br />{plan.approx ? '~' : ''}{fmtDur(l.dur)}</span>
+                </header>
+                <div className="chips">
+                  {s && p.live && s.docks != null && <>
+                    <span className={`chip ${s.docks === 0 || s.docks <= 2 ? 'bad' : 'ok'}`}>{s.docks === 0 ? 'Full right now' : plural(s.docks, 'open dock')}</span>
+                    <span className="chip">{plural(s.ebikes ?? 0, 'e-bike')}</span>
+                  </>}
+                  {l.steps.some((x) => x.walk) && <span className="chip">Walk the bike a bit</span>}
+                  {prefs.ebike && prefs.rate > 0 && <span className="chip">≈${legCost(l.dur).toFixed(2)} e-bike</span>}
+                </div>
+                {steps.length > 0 && (
+                  <details open={i === curIdx}>
+                    <summary>Turn-by-turn ({steps.length})</summary>
+                    <ol>
+                      {steps.map((x, k) => {
+                        const ins = instruction(x, stop.name);
+                        return <li key={k}>{ins.text}{ins.street && <> <b>{ins.street}</b></>}{x.t !== 'arrive' && x.d > 0 && <small> · {fmtDist(x.d)}</small>}</li>;
+                      })}
+                    </ol>
+                  </details>
+                )}
+                <div className="lacts">
+                  <a href={gmaps(from, stop)} target="_blank" rel="noopener noreferrer">Navigate ↗</a>
+                  <button type="button" className={isDone ? '' : 'gotit'} onClick={() => p.onToggleDone(stop.id)}>{isDone ? 'Undo' : 'Got it ✓'}</button>
+                </div>
+              </article>
+            );
+          })}
+          {plan.loop && (
+            <article className="leg">
+              <header><span className="num">⟲</span><span className="nm">Back to {plan.start.label}</span>
+                <span className="meta">{fmtDist(plan.legs[plan.legs.length - 1].dist)}<br />{fmtDur(plan.legs[plan.legs.length - 1].dur)}</span></header>
+              <div className="lacts"><a href={gmaps(plan.stops[plan.stops.length - 1], plan.start)} target="_blank" rel="noopener noreferrer">Navigate ↗</a></div>
+            </article>
+          )}
+        </>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,163 @@
+'use client';
+import 'leaflet/dist/leaflet.css';
+import L from 'leaflet';
+import { useEffect, useRef } from 'react';
+import type { FeatureCollection } from 'geojson';
+import type { Area, LatLon, Plan, StartPoint, Station, VisitedMap } from '@/lib/types';
+
+export interface MapApi {
+  fit: (pts: LatLon[], maxZoom?: number) => void;
+  fly: (p: LatLon, zoom?: number) => void;
+  resize: () => void;
+}
+
+interface Props {
+  stations: Station[];
+  visited: VisitedMap;
+  areas: Area[];
+  areaPct: Map<string, number>;
+  mode: 'dots' | 'areas';
+  plan: Plan | null;
+  start: StartPoint | null;
+  me: LatLon | null;
+  selectedArea: string;
+  selectedDock: string;
+  tiles: boolean;
+  bottomInset: () => number;
+  leftInset: () => number;
+  onDock: (s: Station) => void;
+  onArea: (id: string) => void;
+  onReady: (api: MapApi) => void;
+}
+
+const LABELS: [string, number, number][] = [
+  ['MANHATTAN', 40.785, -73.968], ['BROOKLYN', 40.665, -73.952], ['QUEENS', 40.742, -73.872],
+  ['THE BRONX', 40.848, -73.885], ['JERSEY CITY', 40.718, -74.063], ['HOBOKEN', 40.746, -74.033],
+];
+
+function ramp(p: number, dark: boolean) {
+  if (p >= 1) return '#16a34a';
+  const a = dark ? [27, 42, 77] : [226, 233, 244], b = dark ? [26, 140, 255] : [11, 61, 145];
+  const t = Math.pow(Math.min(1, p / 0.6), 0.8);
+  return `rgb(${a.map((v, i) => Math.round(v + (b[i] - v) * t)).join(',')})`;
+}
+
+export default function MapView(p: Props) {
+  const el = useRef<HTMLDivElement>(null);
+  const map = useRef<L.Map | null>(null);
+  const g = useRef<{ dots: L.LayerGroup; areas: L.GeoJSON | null; route: L.LayerGroup; marks: L.LayerGroup } | null>(null);
+  const props = useRef(p);
+  props.current = p;
+  const dark = typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches;
+
+  /* init once */
+  useEffect(() => {
+    if (!el.current || map.current) return;
+    const m = L.map(el.current, { zoomControl: false, preferCanvas: true, zoomSnap: 0.5, attributionControl: true }).setView([40.735, -73.95], 12);
+    map.current = m;
+    m.attributionControl.setPrefix(false);
+    ['base', 'areas', 'dots', 'route'].forEach((n, i) => { m.createPane(n); m.getPane(n)!.style.zIndex = String(250 + i * 60); });
+    if (props.current.tiles) {
+      L.tileLayer(`https://{s}.basemaps.cartocdn.com/${dark ? 'dark_all' : 'rastertiles/voyager'}/{z}/{x}/{y}{r}.png`, {
+        subdomains: 'abcd', maxZoom: 20, detectRetina: true,
+        attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> © <a href="https://carto.com/">CARTO</a> · routing <a href="https://project-osrm.org/">OSRM</a>',
+      }).addTo(m);
+    } else {
+      fetch('/data/basemap.json').then((r) => r.json()).then((fc: FeatureCollection) => {
+        const css = getComputedStyle(document.documentElement);
+        L.geoJSON(fc, {
+          pane: 'base', interactive: false,
+          style: (f) => f?.properties?.k === 'ctx'
+            ? { color: 'transparent', fillColor: css.getPropertyValue('--land2').trim() || '#ebe8e1', fillOpacity: 1, weight: 0 }
+            : { color: dark ? '#2a3b63' : '#c9c4b8', weight: 1, fillColor: css.getPropertyValue('--land').trim() || '#f7f6f2', fillOpacity: 1 },
+        }).addTo(m);
+        m.attributionControl.addAttribution('Boundaries: NYC Open Data · Docks: Citi Bike');
+      }).catch(() => {});
+    }
+    LABELS.forEach(([t, lat, lon]) => L.marker([lat, lon], { interactive: false, icon: L.divIcon({ className: '', html: `<span class="boroLbl">${t}</span>`, iconSize: [0, 0] }) }).addTo(m));
+    L.control.zoom({ position: 'bottomright' }).addTo(m);
+    g.current = { dots: L.layerGroup().addTo(m), areas: null, route: L.layerGroup().addTo(m), marks: L.layerGroup().addTo(m) };
+    const pad = () => ({ paddingTopLeft: L.point(16 + props.current.leftInset(), 80), paddingBottomRight: L.point(16, 16 + props.current.bottomInset()) });
+    props.current.onReady({
+      fit: (pts, maxZoom = 16) => { if (pts.length) m.fitBounds(L.latLngBounds(pts.map((q) => [q.lat, q.lon])), { ...pad(), maxZoom }); },
+      fly: (q, zoom) => {
+        const z = zoom ?? Math.max(m.getZoom(), 15);
+        const target = m.project([q.lat, q.lon], z).add([-props.current.leftInset() / 2, props.current.bottomInset() / 2]);
+        m.flyTo(m.unproject(target, z), z, { duration: 0.6 });
+      },
+      resize: () => m.invalidateSize(),
+    });
+    const rz = () => { const z = m.getZoom(); const r = z < 12 ? 2.2 : z < 13 ? 3 : z < 14 ? 3.8 : z < 15.5 ? 5 : 7; g.current!.dots.eachLayer((l) => (l as L.CircleMarker & { _v?: boolean }).setRadius(((l as L.CircleMarker & { _v?: boolean })._v ? r + 0.8 : r))); };
+    m.on('zoomend', rz);
+    return () => { m.remove(); map.current = null; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  /* docks */
+  useEffect(() => {
+    const m = map.current, G = g.current; if (!m || !G) return;
+    G.dots.clearLayers();
+    const z = m.getZoom(), r = z < 12 ? 2.2 : z < 13 ? 3 : z < 14 ? 3.8 : z < 15.5 ? 5 : 7;
+    const notC = dark ? '#5d6a88' : '#8b96ab';
+    const sorted = [...p.stations].sort((a, b) => Number(!!p.visited[a.key]) - Number(!!p.visited[b.key]));
+    for (const s of sorted) {
+      const v = !!p.visited[s.key], out = !s.installed || !s.returning, sel = s.id === p.selectedDock;
+      const cm = L.circleMarker([s.lat, s.lon], {
+        pane: 'dots', radius: v ? r + 0.8 : r, weight: sel ? 3 : out ? 1.5 : v ? 1 : 0.5,
+        color: sel ? '#e8312f' : out ? notC : '#fff', fillColor: v ? '#1a8cff' : notC,
+        fillOpacity: out ? 0 : p.mode === 'areas' ? 0.55 : 0.95, opacity: p.mode === 'areas' ? 0.6 : 1,
+      }) as L.CircleMarker & { _v?: boolean };
+      cm._v = v;
+      cm.on('click', (e) => { L.DomEvent.stopPropagation(e); props.current.onDock(s); });
+      cm.addTo(G.dots);
+    }
+  }, [p.stations, p.visited, p.mode, p.selectedDock, dark]);
+
+  /* neighborhoods */
+  useEffect(() => {
+    const m = map.current, G = g.current; if (!m || !G) return;
+    if (G.areas) { G.areas.remove(); G.areas = null; }
+    const shaped = p.areas.filter((a) => a.feature);
+    if (!shaped.length) return;
+    const fc: FeatureCollection = { type: 'FeatureCollection', features: shaped.map((a) => ({ ...a.feature!, properties: { id: a.id } })) };
+    const on = p.mode === 'areas';
+    G.areas = L.geoJSON(fc, {
+      pane: 'areas', interactive: on,
+      style: (f) => {
+        const id = f?.properties?.id as string, pct = p.areaPct.get(id), sel = id === p.selectedArea;
+        return on
+          ? { color: sel ? '#e8312f' : dark ? '#0c1730' : '#fff', weight: sel ? 3 : 1, fillColor: pct == null ? 'transparent' : ramp(pct, dark), fillOpacity: pct == null ? 0 : 0.85 }
+          : { color: sel ? '#e8312f' : dark ? '#33456e' : '#9aa5ba', weight: sel ? 2.5 : 0.6, opacity: sel ? 1 : 0.5, fill: false, dashArray: sel ? undefined : '2 3' };
+      },
+      onEachFeature: (f, layer) => { if (on) layer.on('click', () => props.current.onArea(f.properties.id)); },
+    }).addTo(m);
+  }, [p.areas, p.areaPct, p.mode, p.selectedArea, dark]);
+
+  /* route, start, me */
+  useEffect(() => {
+    const G = g.current; if (!G) return;
+    G.route.clearLayers();
+    const plan = p.plan;
+    if (plan) {
+      const line: L.LatLngExpression[] = plan.geom ?? [plan.start, ...plan.stops, ...(plan.loop ? [plan.start] : [])].map((q) => [q.lat, q.lon] as [number, number]);
+      L.polyline(line, { pane: 'route', color: '#fff', weight: 9, opacity: 0.85, interactive: false }).addTo(G.route);
+      L.polyline(line, { pane: 'route', color: '#e8312f', weight: 5, opacity: 0.95, dashArray: plan.geom ? undefined : '7 7', interactive: false }).addTo(G.route);
+      const done = new Set(plan.done), cur = plan.stops.findIndex((s) => !done.has(s.id));
+      plan.stops.forEach((s, i) => {
+        const cls = done.has(s.id) ? 'done' : i === cur ? 'cur' : '';
+        L.marker([s.lat, s.lon], { zIndexOffset: 1000 + (i === cur ? 500 : 0), icon: L.divIcon({ className: '', html: `<div class="stopIcon ${cls}">${done.has(s.id) ? '✓' : i + 1}</div>`, iconSize: [26, 26], iconAnchor: [13, 13] }) })
+          .on('click', () => { const st = props.current.stations.find((x) => x.id === s.id); if (st) props.current.onDock(st); })
+          .addTo(G.route);
+      });
+    }
+  }, [p.plan]);
+
+  useEffect(() => {
+    const G = g.current; if (!G) return;
+    G.marks.clearLayers();
+    if (p.start) L.marker([p.start.lat, p.start.lon], { interactive: false, zIndexOffset: 900, icon: L.divIcon({ className: '', html: '<div class="startIcon"></div>', iconSize: [22, 22], iconAnchor: [11, 11] }) }).addTo(G.marks);
+    if (p.me) L.marker([p.me.lat, p.me.lon], { interactive: false, zIndexOffset: 950, icon: L.divIcon({ className: '', html: '<div class="meIcon"></div>', iconSize: [18, 18], iconAnchor: [9, 9] }) }).addTo(G.marks);
+  }, [p.start, p.me]);
+
+  return <div id="map" ref={el} aria-label="Map of Citi Bike docks" />;
+}

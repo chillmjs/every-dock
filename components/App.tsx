@@ -1,0 +1,286 @@
+'use client';
+import dynamic from 'next/dynamic';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import Sheet, { type SheetState } from './Sheet';
+import Hud from './Hud';
+import DockCard from './DockCard';
+import RidePanel from './RidePanel';
+import AreasPanel from './AreasPanel';
+import StatsPanel from './StatsPanel';
+import SyncPanel from './SyncPanel';
+import type { MapApi } from './MapView';
+import { areaProgress, assignAreas, loadAreas, loadStations } from '@/lib/stations';
+import { buildVisited } from '@/lib/visited';
+import { computeStats, type BakedStats } from '@/lib/stats';
+import { planRoute } from '@/lib/planner';
+import { CB_ORIGIN, isPayload, mergeRides } from '@/lib/sync';
+import { usePersisted } from '@/lib/storage';
+import { clamp, dayNY } from '@/lib/format';
+import { haversine } from '@/lib/geo';
+import { DEFAULT_PREFS, type Area, type LatLon, type Plan, type Prefs, type Ride, type StartPoint, type Station } from '@/lib/types';
+
+const MapView = dynamic(() => import('./MapView'), { ssr: false, loading: () => <div id="map" /> });
+
+type Tab = 'plan' | 'areas' | 'stats' | 'sync';
+
+export default function App() {
+  /* data */
+  const [stations, setStations] = useState<Station[]>([]);
+  const [live, setLive] = useState(false);
+  const [areas, setAreas] = useState<Area[]>([]);
+  const [baked, setBaked] = useState<Record<string, string>>({});
+  const [bakedStats, setBakedStats] = useState<BakedStats | null>(null);
+  /* persisted */
+  const [rides, setRides] = usePersisted<Ride[]>('rides', []);
+  const [manual, setManual] = usePersisted<Record<string, string>>('manual', {});
+  const [plan, setPlan] = usePersisted<Plan | null>('plan', null);
+  const [start, setStart] = usePersisted<StartPoint | null>('start', null);
+  const [prefs, setPrefs] = usePersisted<Prefs>('prefs', DEFAULT_PREFS);
+  const [syncedAt, setSyncedAt] = usePersisted<number>('syncedAt', 0);
+  /* ui */
+  const [me, setMe] = useState<LatLon | null>(null);
+  const [tab, setTab] = useState<Tab>('plan');
+  const [sheet, setSheet] = useState<SheetState>('half');
+  const [mode, setMode] = useState<'dots' | 'areas'>('dots');
+  const [selArea, setSelArea] = useState('');
+  const [selDock, setSelDock] = useState<Station | null>(null);
+  const [planning, setPlanning] = useState(false);
+  const [toastMsg, setToastMsg] = useState('');
+  const api = useRef<MapApi | null>(null);
+  const sheetRef = useRef(sheet);
+  sheetRef.current = sheet;
+
+  const toastT = useRef<number | undefined>(undefined);
+  const toast = useCallback((t: string) => { setToastMsg(t); window.clearTimeout(toastT.current); toastT.current = window.setTimeout(() => setToastMsg(''), 2800); }, []);
+
+  /* load */
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      const [st, ar, vis, bs] = await Promise.all([
+        loadStations(), loadAreas().catch(() => [] as Area[]),
+        fetch('/data/visited.json').then((r) => r.json()).catch(() => ({ visited: {} })),
+        fetch('/data/stats.json').then((r) => r.json()).catch(() => null),
+      ]);
+      if (!alive) return;
+      assignAreas(st.stations, ar);
+      setStations(st.stations); setLive(st.live); setAreas(ar); setBaked(vis.visited ?? {}); setBakedStats(bs);
+      if (!st.live) toast("Live dock data is down, so this is using a saved list");
+    })();
+    return () => { alive = false; };
+  }, [toast]);
+
+  /* keep live dock status fresh while the app is open */
+  const refreshLive = useCallback(async () => {
+    if (!live) return;
+    try {
+      const st = await loadStations();
+      if (!st.live) return;
+      setStations((prev) => {
+        const hood = new Map(prev.map((s) => [s.id, s.hood]));
+        const missing = st.stations.filter((s) => !hood.has(s.id));
+        if (missing.length) assignAreas(missing, areas);
+        return st.stations.map((s) => ({ ...s, hood: hood.get(s.id) ?? s.hood }));
+      });
+    } catch { /* keep last known */ }
+  }, [live, areas]);
+  useEffect(() => {
+    const t = window.setInterval(() => { if (document.visibilityState === 'visible') refreshLive(); }, 60000);
+    return () => window.clearInterval(t);
+  }, [refreshLive]);
+
+  /* derived */
+  const visited = useMemo(() => buildVisited(baked, rides, manual), [baked, rides, manual]);
+  const progress = useMemo(() => areaProgress(stations, areas, visited), [stations, areas, visited]);
+  const areaPct = useMemo(() => new Map(progress.map((p) => [p.area.id, p.done / p.total])), [progress]);
+  const doneCount = useMemo(() => stations.filter((s) => visited[s.key]).length, [stations, visited]);
+  const stats = useMemo(() => computeStats(rides, stations) ?? (bakedStats ? { ...bakedStats, synced: false } : null), [rides, stations, bakedStats]);
+
+  /* map insets so routes aren't hidden under the sheet */
+  const isDesk = () => typeof window !== 'undefined' && window.matchMedia('(min-width: 900px)').matches;
+  const bottomInset = useCallback(() => (isDesk() ? 0 : sheetRef.current === 'peek' ? 140 : sheetRef.current === 'half' ? window.innerHeight * 0.52 : window.innerHeight * 0.85), []);
+  const leftInset = useCallback(() => (isDesk() ? 420 : 0), []);
+
+  /* first view */
+  const framed = useRef(false);
+  useEffect(() => {
+    if (framed.current || !api.current || !stations.length) return;
+    framed.current = true;
+    if (plan) api.current.fit([plan.start, ...plan.stops]);
+    else if (start) api.current.fly(start, 14);
+    else api.current.fit(stations.filter((s) => s.r === 'N'));
+  }, [stations, plan, start]);
+
+  /* actions */
+  const locate = useCallback((then?: (p: LatLon) => void) => {
+    if (!navigator.geolocation) { toast('Location is not available on this device'); return; }
+    toast('Finding you…');
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const p = { lat: pos.coords.latitude, lon: pos.coords.longitude };
+        setMe(p);
+        if (haversine(p, { lat: 40.74, lon: -73.95 }) > 60000) { toast('You look far from NYC, so the map stays on the city'); return; }
+        setStart({ ...p, label: 'My location' });
+        api.current?.fly(p, 15);
+        then?.(p);
+      },
+      (err) => toast(err.code === 1 ? 'Location is blocked. Allow it in your browser settings.' : "Couldn't get your location"),
+      { enableHighAccuracy: true, timeout: 12000, maximumAge: 30000 },
+    );
+  }, [setStart, toast]);
+
+  const eligible = useCallback((s: Station, p: Prefs) => {
+    if (visited[s.key]) return false;
+    if (live && (!s.installed || !s.returning)) return false;
+    if (!p.nj && s.r !== 'N' && !p.area.startsWith('NJ|')) return false;
+    if (p.skipFull && live && s.docks === 0) return false;
+    if (p.area && s.hood !== p.area) return false;
+    return true;
+  }, [visited, live]);
+
+  const doPlan = useCallback(async (from?: StartPoint, override?: Partial<Prefs>) => {
+    const p = { ...prefs, ...override };
+    const st = from ?? start;
+    if (!st) { toast('Pick a start: search a dock, tap the map, or use your location'); setTab('plan'); setSheet('half'); return; }
+    setPlanning(true);
+    try {
+      await refreshLive();
+      const pool = stations.filter((s) => eligible(s, p));
+      if (!pool.length) { toast(p.area ? 'Every dock in that area is done already 🎉' : 'No unvisited docks match your options'); return; }
+      const next = await planRoute({ start: st, pool, n: clamp(p.n, 1, 40), loop: p.end === 'loop', area: p.area });
+      setPlan(next); setTab('plan'); setSheet('half'); setSelDock(null);
+      requestAnimationFrame(() => api.current?.fit([next.start, ...next.stops]));
+      if (next.stops.length < p.n) toast(`Only ${next.stops.length} unvisited docks fit those options`);
+    } catch (e) {
+      toast(`Couldn't plan that route: ${(e as Error).message}`);
+    } finally { setPlanning(false); }
+  }, [prefs, start, stations, eligible, refreshLive, setPlan, toast]);
+
+  const toggleDone = useCallback((stopId: string) => {
+    if (!plan) return;
+    const stop = plan.stops.find((s) => s.id === stopId); if (!stop) return;
+    const isDone = plan.done.includes(stopId);
+    setPlan({ ...plan, done: isDone ? plan.done.filter((x) => x !== stopId) : [...plan.done, stopId] });
+    setManual((m) => { const n = { ...m }; if (isDone) delete n[stop.key]; else n[stop.key] = dayNY(Date.now()); return n; });
+    if (!isDone) toast(`Nice. ${stop.name} counts`);
+  }, [plan, setPlan, setManual, toast]);
+
+  const toggleManual = useCallback((s: Station) => {
+    setManual((m) => { const n = { ...m }; if (n[s.key]) delete n[s.key]; else n[s.key] = dayNY(Date.now()); return n; });
+    toast(manual[s.key] ? `Unmarked ${s.name}` : `Marked ${s.name} visited`);
+  }, [manual, setManual, toast]);
+
+  const chooseStart = useCallback((s: StartPoint) => { setStart(s); api.current?.fly(s, 15); }, [setStart]);
+
+  const importRides = useCallback((payload: unknown) => {
+    if (!isPayload(payload)) { toast("That doesn't look like Every Dock sync data"); return; }
+    setRides((have) => {
+      const { rides: merged, added } = mergeRides(have, payload.rides);
+      toast(added ? `Synced ${added} new ride${added === 1 ? '' : 's'}` : 'Already up to date');
+      return merged;
+    });
+    setSyncedAt(Date.now());
+  }, [setRides, setSyncedAt, toast]);
+
+  /* sync handshake with the bookmarklet */
+  const ridesRef = useRef(rides); ridesRef.current = rides;
+  useEffect(() => {
+    const onMsg = (e: MessageEvent) => { if (e.origin === CB_ORIGIN && isPayload(e.data)) importRides(e.data); };
+    const announce = () => {
+      if (location.hash !== '#sync') return;
+      setTab('sync'); setSheet('full');
+      if (window.opener) { try { (window.opener as Window).postMessage({ type: 'ed-ready', known: ridesRef.current.map((r) => r.id) }, CB_ORIGIN); } catch { /* noop */ } }
+    };
+    window.addEventListener('message', onMsg);
+    window.addEventListener('hashchange', announce);
+    const t = window.setTimeout(announce, 300); // after persisted rides are read
+    return () => { window.removeEventListener('message', onMsg); window.removeEventListener('hashchange', announce); window.clearTimeout(t); };
+  }, [importRides]);
+
+  /* resize map when the layout changes */
+  useEffect(() => { const t = window.setTimeout(() => api.current?.resize(), 350); return () => window.clearTimeout(t); }, [sheet]);
+
+  const focusArea = useCallback((id: string) => {
+    setSelArea(id);
+    const pts = stations.filter((s) => s.hood === id);
+    if (pts.length) { if (!isDesk()) setSheet('peek'); requestAnimationFrame(() => api.current?.fit(pts, 16)); }
+  }, [stations]);
+
+  const tabs: { id: Tab; label: string }[] = [{ id: 'plan', label: 'Ride' }, { id: 'areas', label: 'Areas' }, { id: 'stats', label: 'Stats' }, { id: 'sync', label: 'Sync' }];
+
+  return (
+    <>
+      <MapView
+        stations={stations} visited={visited} areas={areas} areaPct={areaPct} mode={mode} plan={plan} start={start} me={me}
+        selectedArea={selArea} selectedDock={selDock?.id ?? ''} tiles bottomInset={bottomInset} leftInset={leftInset}
+        onDock={(s) => setSelDock(s)}
+        onArea={(id) => { setSelArea(id); setTab('areas'); if (sheetRef.current === 'peek') setSheet('half'); }}
+        onReady={(a) => { api.current = a; }}
+      />
+      <Hud done={doneCount} total={stations.length} onClick={() => { setTab('stats'); setSheet(isDesk() ? sheet : 'full'); }} />
+      <div className="mapbtns">
+        <button type="button" aria-label="Show my location" title="My location" onClick={() => locate()}>
+          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.5" /><path d="M12 2v3M12 19v3M2 12h3M19 12h3" /><circle cx="12" cy="12" r="7.5" fill="none" /></svg>
+        </button>
+        <button type="button" className={mode === 'areas' ? 'on' : ''} aria-pressed={mode === 'areas'} aria-label="Neighborhood progress view" title="Neighborhood progress" onClick={() => setMode((m) => (m === 'dots' ? 'areas' : 'dots'))}>
+          <svg viewBox="0 0 24 24"><path d="M12 3l9 5-9 5-9-5 9-5z" /><path d="M3 13l9 5 9-5" /></svg>
+        </button>
+        <button type="button" aria-label="Show the whole system" title="Whole system" onClick={() => api.current?.fit(stations.filter((s) => s.r === 'N' || prefs.nj))}>
+          <svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" /></svg>
+        </button>
+      </div>
+      <div className="legend">
+        {mode === 'dots'
+          ? <><span className="lg" style={{ ['--c' as string]: '#1a8cff' }}>Visited</span><span className="lg" style={{ ['--c' as string]: '#8b96ab' }}>Not yet</span>{plan && <span className="lg" style={{ ['--c' as string]: '#e8312f' }}>Route</span>}</>
+          : <><span className="lg ramp">0% → 60%+</span><span className="lg" style={{ ['--c' as string]: '#16a34a' }}>Done</span></>}
+      </div>
+
+      {selDock && (
+        <DockCard
+          s={selDock} visit={visited[selDock.key]} live={live} area={areas.find((a) => a.id === selDock.hood)} me={me}
+          onClose={() => setSelDock(null)}
+          onStart={() => { chooseStart({ lat: selDock.lat, lon: selDock.lon, label: selDock.name, sid: selDock.id }); setSelDock(null); setTab('plan'); if (sheet === 'peek') setSheet('half'); }}
+          onToggle={() => toggleManual(selDock)}
+          onArea={() => { focusArea(selDock.hood); setTab('areas'); setSelDock(null); }}
+        />
+      )}
+
+      <Sheet state={sheet} onState={setSheet} header={
+        <nav className="tabs" role="tablist">
+          {tabs.map((t) => (
+            <button key={t.id} type="button" role="tab" aria-selected={tab === t.id} onClick={() => { setTab(t.id); if (sheet === 'peek') setSheet('half'); }}>{t.label}</button>
+          ))}
+        </nav>
+      }>
+        {tab === 'plan' && (
+          <RidePanel
+            stations={stations} live={live} areas={progress} start={start} plan={plan} prefs={prefs} planning={planning} me={me}
+            onPrefs={(p) => setPrefs({ ...prefs, ...p })}
+            onStart={chooseStart} onLocate={() => locate()} onPlan={() => doPlan()}
+            onReplanFromMe={() => locate((p) => doPlan({ ...p, label: 'My location' }))}
+            onToggleDone={toggleDone} onClear={() => setPlan(null)}
+            onFocusStop={(p) => { api.current?.fly(p, 16); if (!isDesk()) setSheet('peek'); }}
+          />
+        )}
+        {tab === 'areas' && (
+          <AreasPanel progress={progress} selected={selArea} start={start ?? me}
+            onSelect={focusArea}
+            onPlanHere={(id) => {
+              const pts = stations.filter((s) => s.hood === id);
+              const c = pts.reduce((a, s) => ({ lat: a.lat + s.lat / pts.length, lon: a.lon + s.lon / pts.length }), { lat: 0, lon: 0 });
+              const from: StartPoint | null = start ?? (me ? { ...me, label: 'My location' } : null);
+              const startPt: StartPoint = from && haversine(from, c) < 5000 ? from : { ...c, label: `Middle of ${areas.find((a) => a.id === id)?.name ?? 'area'}` };
+              if (startPt !== start) setStart(startPt);
+              setPrefs({ ...prefs, area: id });
+              doPlan(startPt, { area: id });
+            }}
+          />
+        )}
+        {tab === 'stats' && <StatsPanel stats={stats} stations={stations} visited={visited} progress={progress} />}
+        {tab === 'sync' && <SyncPanel rides={rides.length} syncedAt={syncedAt} manualCount={Object.keys(manual).length} onImport={importRides} onClearManual={() => { setManual({}); toast('Cleared'); }} />}
+      </Sheet>
+
+      <div id="toast" className={toastMsg ? 'on' : ''} role="status" aria-live="polite">{toastMsg}</div>
+    </>
+  );
+}
