@@ -17,12 +17,13 @@ import { landOf, planRoute, routeFor, type FinishTarget } from '@/lib/planner';
 import { planCampaign } from '@/lib/campaign';
 import { docksNear, docksNearSubway, lines, loadSubway, walkMin } from '@/lib/subway';
 import { drawCard } from '@/lib/shareCard';
+import { findClusters } from '@/lib/clusters';
 import { CB_ORIGIN, isPayload, mergeRides } from '@/lib/sync';
 import { usePersisted } from '@/lib/storage';
 import { useTheme } from '@/lib/theme';
 import { clamp, dayNY, norm } from '@/lib/format';
 import { haversine } from '@/lib/geo';
-import { DEFAULT_PREFS, type Area, type Campaign, type LatLon, type Plan, type Prefs, type Ride, type StartPoint, type Station } from '@/lib/types';
+import { DEFAULT_PREFS, type Area, type Campaign, type LatLon, type Plan, type Prefs, type Ride, type StartPoint, type Station, type Subway } from '@/lib/types';
 
 const MapView = dynamic(() => import('./MapView'), { ssr: false, loading: () => <div id="map" /> });
 
@@ -44,6 +45,7 @@ export default function App() {
   const [syncedAt, setSyncedAt] = usePersisted<number>('syncedAt', 0);
   const [campaign, setCampaign] = usePersisted<Campaign | null>('campaign', null);
   const [online, setOnline] = useState(true);
+  const [subway, setSubway] = useState<Subway[]>([]);
   const [share, setShare] = useState<{ url: string; blob: Blob } | null>(null);
   const [seen, setSeen, seenLoaded] = usePersisted<Record<string, string>>('seen', {}); // dock key -> first seen (YYYY-MM-DD, '0' = baseline)
   /* ui */
@@ -202,7 +204,7 @@ export default function App() {
     setPlanning(true);
     try {
       await refreshLive();
-      const pool = stations.filter((s) => eligible(s, p));
+      const pool = stations.filter((s) => s.id !== st.sid && eligible(s, p)); // undocking at the start already counts
       if (!pool.length) { toast(p.area === '__new' ? 'No new docks left to visit' : p.area ? 'Every dock in that area is done already 🎉' : 'No unvisited docks match your options'); return; }
       const byTime = p.by === 'time';
       const near = stations.reduce((b, s) => (haversine(st, s) < haversine(st, b) ? s : b), stations[0]);
@@ -218,10 +220,11 @@ export default function App() {
           finishAt = { why: 'subway', docks: sub.map((x) => x.s), note: (d) => { const x = tag.get(d.id); return x ? `${walkMin(x.d)} min walk to ${x.stop[0]}${x.stop[1] ? ` (${lines(x.stop[1])})` : ''}` : 'near a train'; } };
         } catch { toast("Couldn't load train stations, so it ends at the last dock"); }
       }
-      const next = await planRoute({ start: st, pool, n: clamp(p.n, 1, 100), loop: p.end === 'loop', area: p.area, strategy: p.strategy ?? 'sweep', budgetSec: byTime ? clamp(p.minutes ?? 45, 10, 600) * 60 : undefined, finishAt, startLand: near ? landOf(near) : undefined, onProgress: (d, t) => toast(`Getting real bike times… ${d} of ${t}`) });
+      const next = await planRoute({ start: st, pool, n: clamp(p.n, 1, 100), loop: p.end === 'loop', area: p.area, strategy: p.style === 'nearest' ? 'sweep' : 'cluster', budgetSec: byTime ? clamp(p.minutes ?? 45, 10, 600) * 60 : undefined, finishAt, startLand: near ? landOf(near) : undefined, onProgress: (d, t) => toast(`Getting real bike times… ${d} of ${t}`) });
       setPlan(next); setTab('plan'); setSheet('half'); setSelDock(null);
       requestAnimationFrame(() => api.current?.fit([next.start, ...next.stops, ...(next.finish ? [next.finish] : [])]));
-      if (byTime) toast(next.stops.length ? `${next.stops.length} new docks fit in ${p.minutes ?? 45} min` : 'Nothing fits in that time. Try a longer ride.');
+      if (next.endsNear) toast(`Your last dock is already ${next.endsNear.why === 'home' ? 'by home' : 'by a train'}: ${next.endsNear.note}`);
+      else if (byTime) toast(next.stops.length ? `${next.stops.length} new docks fit in ${p.minutes ?? 45} min` : 'Nothing fits in that time. Try a longer ride.');
       else if (next.stops.length < p.n) toast(`Only ${next.stops.length} unvisited docks fit those options`);
     } catch (e) {
       toast(`Couldn't plan that route: ${(e as Error).message}`);
@@ -384,6 +387,19 @@ export default function App() {
   }, [toast]);
 
 
+  /* train + bike: the densest pockets of docks you haven't done, with the train stop to get there */
+  useEffect(() => { if (tab === 'areas' && !subway.length) loadSubway().then(setSubway).catch(() => {}); }, [tab, subway.length]);
+  const clusters = useMemo(() => (tab === 'areas' && stations.length ? findClusters(stations, visited, subway, { nj: prefs.nj, me: me ?? start, count: 5 }) : []), [tab, stations, visited, subway, prefs.nj, me, start]);
+  const rideCluster = useCallback((i: number) => {
+    const c = clusters[i]; if (!c) return;
+    const at = c.train?.at ?? c.center;
+    const pool = stations.filter((s) => c.ids.includes(s.id));
+    const first = pool.reduce((b, s) => (haversine(at, s) < haversine(at, b) ? s : b), pool[0]);
+    const st: StartPoint = { lat: first.lat, lon: first.lon, label: first.name, sid: first.id };
+    setStart(st);
+    doPlan(st, { area: '', style: 'cluster', end: prefs.end === 'open' ? 'subway' : prefs.end });
+  }, [clusters, stations, setStart, doPlan, prefs.end]);
+
   /* in-app turn-by-turn navigation */
   useEffect(() => { try { setSim(new URLSearchParams(location.search).has('sim')); } catch { /* ignore */ } }, []);
   const startNav = useCallback(() => {
@@ -495,7 +511,7 @@ export default function App() {
         )}
         {tab === 'areas' && (
           <AreasPanel progress={progress} selected={selArea} start={start ?? me}
-            campaign={campaign} stations={stations} visited={visited} busy={planning}
+            campaign={campaign} stations={stations} visited={visited} busy={planning} clusters={clusters} areaName={(id) => areas.find((a) => a.id === id)?.name ?? ''} onRideCluster={rideCluster}
             onCampaign={startCampaign} onRideCampaign={rideCampaign} onEndCampaign={() => setCampaign(null)}
             onSelect={focusArea}
             onPlanHere={(id) => {

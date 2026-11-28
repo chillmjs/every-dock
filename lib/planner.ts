@@ -191,7 +191,7 @@ export function exactOrder(stops: number[], M: Matrix, loop: boolean): number[] 
 const EXACT_MAX = 12;
 const bestOrder = (seq: number[], M: Matrix, loop: boolean) => (seq.length <= EXACT_MAX ? exactOrder(seq, M, loop) : solve(seq, M, loop));
 
-export type Strategy = 'sweep' | 'fastest';
+export type Strategy = 'sweep' | 'fastest' | 'cluster';
 
 /** Nearest-neighbour chain over a fixed set, then 2-opt/or-opt (or exact for small sets). */
 export function orderSet(set: number[], M: Matrix, loop: boolean) {
@@ -207,82 +207,8 @@ export function orderSet(set: number[], M: Matrix, loop: boolean) {
 export function chooseStops(M: Matrix, n: number, loop: boolean, strategy: Strategy = 'sweep') {
   const K = M.length - 1;
   n = Math.min(n, K);
-  if (strategy === 'sweep') {
-    const set = Array.from({ length: K }, (_, i) => i + 1).sort((a, b) => M[0][a] - M[0][b]).slice(0, n);
-    // Swapping docks at the edge depends on the order you start from, so try a few starts and keep the best.
-    // (Benchmarked on 120 real routes in 20 neighborhoods: never worse than before, 4–7% shorter on average.)
-    const settle = (seq: number[]) => {
-      for (let c = 0; c < 3; c++) { const k = [...seq].sort((a, b) => a - b).join(); seq = smoothEdge(seq, M, loop); if ([...seq].sort((a, b) => a - b).join() === k) break; }
-      return seq;
-    };
-    const starts = n > 60 ? [orderSet(set, M, loop)] : [orderSet(set, M, loop), set.slice()];
-    if (n <= 30) {
-      const left = new Set(set), nn: number[] = []; let cur = 0;
-      while (left.size) { let bj = -1, bd = Infinity; for (const j of left) if (M[cur][j] < bd) { bd = M[cur][j]; bj = j; } nn.push(bj); left.delete(bj); cur = bj; }
-      starts.push(nn, set.slice().reverse());
-    }
-    let best: number[] = [], bc = Infinity;
-    for (const s of starts) { const r = settle(s), c = pathCost(r, M, loop); if (c < bc) { bc = c; best = r; } }
-    return best;
-  }
-  const seeds = Array.from({ length: K }, (_, i) => i + 1).sort((a, b) => M[0][a] - M[0][b]).slice(0, Math.min(K, n <= 12 ? 6 : 2));
-  let best: number[] = [], bestC = Infinity;
-  for (const seed of seeds) {
-    let seq = [seed];
-    const used = new Set(seq);
-    let cur = seed;
-    while (seq.length < n) {
-      let bj = -1, bd = Infinity;
-      for (let j = 1; j <= K; j++) if (!used.has(j) && M[cur][j] < bd) { bd = M[cur][j]; bj = j; }
-      if (bj < 0) break;
-      seq.push(bj); used.add(bj); cur = bj;
-    }
-    seq = bestOrder(seq, M, loop);
-    let c = pathCost(seq, M, loop);
-    // swap in a better dock where it shortens the trip
-    if (seq.length <= EXACT_MAX) {
-      for (let pass = 0, improved = true; pass < 3 && improved; pass++) {
-        improved = false;
-        for (let i = 0; i < seq.length; i++) for (let j = 1; j <= K; j++) {
-          if (used.has(j)) continue;
-          const cand = seq.slice(); cand[i] = j;
-          if (pathCost(improve(cand, M, loop), M, loop) + 1 < c) {
-            used.delete(seq[i]); used.add(j);
-            seq = bestOrder(cand, M, loop); c = pathCost(seq, M, loop); improved = true;
-          }
-        }
-      }
-    } else {
-      // long trips: O(1) remove / best-insert deltas instead of re-optimising every candidate
-      const at = (s: number[], k: number) => (k < 0 ? 0 : k >= s.length ? (loop ? 0 : -1) : s[k]);
-      const edge = (a: number, b: number) => (b === -1 ? 0 : M[a][b]);
-      for (let pass = 0, improved = true; pass < 4 && improved; pass++) {
-        improved = false;
-        for (let i = 0; i < seq.length; i++) {
-          const prev = at(seq, i - 1), nxt = at(seq, i + 1);
-          const removeGain = edge(prev, seq[i]) + edge(seq[i], nxt) - edge(prev, nxt);
-          const rest = [...seq.slice(0, i), ...seq.slice(i + 1)];
-          let bestJ = -1, bestPos = -1, bestAdd = Infinity;
-          for (let j = 1; j <= K; j++) {
-            if (used.has(j)) continue;
-            for (let k = 0; k <= rest.length; k++) {
-              const a = at(rest, k - 1), b = at(rest, k);
-              const add = M[a][j] + edge(j, b) - edge(a, b);
-              if (add < bestAdd) { bestAdd = add; bestJ = j; bestPos = k; }
-            }
-          }
-          if (bestJ > 0 && bestAdd + 1 < removeGain) {
-            used.delete(seq[i]); used.add(bestJ);
-            rest.splice(bestPos, 0, bestJ); seq = rest; improved = true;
-          }
-        }
-        seq = improve(seq, M, loop);
-      }
-      c = pathCost(seq, M, loop);
-    }
-    if (c < bestC) { bestC = c; best = seq; }
-  }
-  return best;
+  if (strategy === 'sweep') return chooseSweep(M, n, loop);
+  return chooseEfficient(M, n, loop);
 }
 
 /**
@@ -326,6 +252,84 @@ export function smoothEdge(seq: number[], M: Matrix, loop: boolean): number[] {
     seq = improve(seq, M, loop);
   }
   return seq.length <= EXACT_MAX ? orderSet(seq, M, loop) : solve(seq, M, loop);
+}
+
+/** The n docks closest to the start by bike, with the edge smoothed and the best order. */
+function chooseSweep(M: Matrix, n: number, loop: boolean): number[] {
+  const K = M.length - 1;
+  n = Math.min(n, K);
+  const set = Array.from({ length: K }, (_, i) => i + 1).sort((a, b) => M[0][a] - M[0][b]).slice(0, n);
+  // Swapping docks at the edge depends on the order you start from, so try a few starts and keep the best.
+  // (Benchmarked on 120 real routes in 20 neighborhoods: never worse than before, 4–7% shorter on average.)
+  const settle = (seq: number[]) => {
+    for (let c = 0; c < 3; c++) { const k = [...seq].sort((a, b) => a - b).join(); seq = smoothEdge(seq, M, loop); if ([...seq].sort((a, b) => a - b).join() === k) break; }
+    return seq;
+  };
+  const starts = n > 60 ? [orderSet(set, M, loop)] : [orderSet(set, M, loop), set.slice()];
+  if (n <= 30) {
+    const left = new Set(set), nn: number[] = []; let cur = 0;
+    while (left.size) { let bj = -1, bd = Infinity; for (const j of left) if (M[cur][j] < bd) { bd = M[cur][j]; bj = j; } nn.push(bj); left.delete(bj); cur = bj; }
+    starts.push(nn, set.slice().reverse());
+  }
+  let best: number[] = [], bc = Infinity;
+  for (const s of starts) { const r = settle(s), c = pathCost(r, M, loop); if (c < bc) { bc = c; best = r; } }
+  return best;
+}
+
+/**
+ * Most docks for the fewest minutes. Picks which n docks AND the order, so it goes for tight clusters
+ * instead of lone docks that happen to be near the start, and still grabs any dock that's basically
+ * on the way (a dock left out always costs more to add than the priciest stop in the route).
+ */
+export function chooseEfficient(M: Matrix, n: number, loop: boolean): number[] {
+  const K = M.length - 1;
+  n = Math.min(n, K);
+  if (n <= 0) return [];
+  const at = (s: number[], k: number) => (k < 0 ? 0 : k >= s.length ? (loop ? 0 : -1) : s[k]);
+  const edge = (a: number, b: number) => (b === -1 ? 0 : M[a][b]);
+  const cheapestInsert = (s: number[], used: Set<number>) => {
+    let bj = -1, bk = 0, bd = Infinity;
+    for (let j = 1; j <= K; j++) {
+      if (used.has(j)) continue;
+      for (let k = 0; k <= s.length; k++) { const a = at(s, k - 1), b = at(s, k); const d = M[a][j] + edge(j, b) - edge(a, b); if (d < bd) { bd = d; bj = j; bk = k; } }
+    }
+    return [bj, bk] as const;
+  };
+  const grow = (s: number[]) => { const used = new Set(s); while (s.length < n) { const [j, k] = cheapestInsert(s, used); if (j < 0) break; s.splice(k, 0, j); used.add(j); } return s; };
+  /** Swap the stop that costs the most for the dock that's cheapest to add, while that saves time. */
+  const swaps = (s: number[]) => {
+    const used = new Set(s);
+    for (let pass = 0, better = true; pass < 8 && better; pass++) {
+      better = false;
+      for (let i = 0; i < s.length; i++) {
+        const prev = at(s, i - 1), nxt = at(s, i + 1);
+        const gain = edge(prev, s[i]) + edge(s[i], nxt) - edge(prev, nxt);
+        const rest = [...s.slice(0, i), ...s.slice(i + 1)];
+        const [j, k] = cheapestInsert(rest, used);
+        if (j < 0) continue;
+        const add = M[at(rest, k - 1)][j] + edge(j, at(rest, k)) - edge(at(rest, k - 1), at(rest, k));
+        if (add + 1 < gain) { used.delete(s[i]); used.add(j); rest.splice(k, 0, j); s = rest; better = true; }
+      }
+      s = improve(s, M, loop);
+    }
+    return s;
+  };
+  const starts = [chooseSweep(M, n, loop), grow([])]; // starting from the closest-first answer means it can only do better
+  let best: number[] = [], bc = Infinity;
+  for (const s0 of starts) { const s = swaps(s0), c = pathCost(s, M, loop); if (c < bc) { bc = c; best = s; } }
+  // iterated search: drop a few stops at random, refill with the cheapest docks, re-optimise
+  const rand = rng(n * 104729 + Math.round(bc));
+  const R = n <= 12 ? 60 : n <= 40 ? 40 : 25;
+  let cur = best, cc = bc;
+  for (let r = 0; r < R && n > 3; r++) {
+    const s = cur.slice();
+    const drop = Math.min(s.length - 1, 2 + Math.floor(rand() * Math.max(1, Math.min(6, n / 6))));
+    for (let d = 0; d < drop; d++) s.splice(Math.floor(rand() * s.length), 1);
+    const t2 = swaps(grow(s)), c2 = pathCost(t2, M, loop);
+    if (c2 + 0.5 < cc) { cur = t2; cc = c2; }
+    if (cc + 0.5 < bc) { best = cur; bc = cc; }
+  }
+  return n <= EXACT_MAX ? exactOrder(best, M, loop) : polish(best, M, loop);
 }
 
 /**
@@ -488,6 +492,7 @@ export async function planRoute({ start, pool, n, loop, area, offline, strategy 
   const approx = routed.approx; // only true if we couldn't get real street routes
   return {
     created: Date.now(), start, loop, approx, area, budgetSec, finish,
+    endsNear: tail && !finish && stops.length && tail.docks.some((d) => d.id === stops[stops.length - 1].id) ? { why: tail.why, note: tail.note(stops[stops.length - 1]) } : undefined,
     stops: stops.map((s) => ({ id: s.id, name: s.name, lat: s.lat, lon: s.lon, key: s.key })),
     legs, geom, done: [],
   };

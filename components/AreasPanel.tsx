@@ -2,14 +2,16 @@
 import { useMemo, useState } from 'react';
 import { haversine } from '@/lib/geo';
 import type { AreaProgress, Campaign, LatLon, Station, VisitedMap } from '@/lib/types';
+import type { Cluster } from '@/lib/clusters';
 
 type Sort = 'close' | 'left' | 'near' | 'az';
 const BOROS = ['All', 'Manhattan', 'Brooklyn', 'Queens', 'Bronx', 'New Jersey'];
 
-export default function AreasPanel({ progress, selected, start, onSelect, onPlanHere, campaign, stations, visited, busy, onCampaign, onRideCampaign, onEndCampaign }: {
+export default function AreasPanel({ progress, selected, start, onSelect, onPlanHere, campaign, stations, visited, busy, onCampaign, onRideCampaign, onEndCampaign, clusters, areaName, onRideCluster }: {
   progress: AreaProgress[]; selected: string; start: LatLon | null; onSelect: (id: string) => void; onPlanHere: (id: string) => void;
   campaign: Campaign | null; stations: Station[]; visited: VisitedMap; busy: boolean;
   onCampaign: (id: string) => void; onRideCampaign: (i: number) => void; onEndCampaign: () => void;
+  clusters: Cluster[]; areaName: (id: string) => string; onRideCluster: (i: number) => void;
 }) {
   const byId = useMemo(() => new Map(stations.map((s) => [s.id, s])), [stations]);
   const camp = campaign && progress.find((p) => p.area.id === campaign.area);
@@ -55,6 +57,22 @@ export default function AreasPanel({ progress, selected, start, onSelect, onPlan
           </div>
         );
       })()}
+      {clusters.length > 0 && (
+        <div className="clusters">
+          <div className="eyebrow">Best places to ride next</div>
+          <p className="mute">The densest pockets of docks you haven&apos;t been to. Take the train there, clear it, train home.</p>
+          <ol>
+            {clusters.map((c, i) => (
+              <li key={i}>
+                <span className="cnum">{c.docks}</span>
+                <span className="cinfo"><b>{areaName(c.hood) || 'Cluster'}</b>{c.fromMe != null && <small> · {(c.fromMe / 1609).toFixed(1)} mi away</small>}<br />
+                  <small className="mute">{c.docks} new docks within a 10-min ride{c.train ? <> · 🚇 {c.train.name} ({c.train.lines}), {c.train.walk} min walk</> : null}</small></span>
+                <button type="button" disabled={busy} onClick={() => onRideCluster(i)}>Ride it</button>
+              </li>
+            ))}
+          </ol>
+        </div>
+      )}
       <div className="seg" role="group" aria-label="Borough">
         {BOROS.map((b) => <button key={b} type="button" aria-pressed={boro === b} onClick={() => setBoro(b)}>{b}</button>)}
       </div>

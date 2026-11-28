@@ -26,8 +26,8 @@ function loadMta(): Promise<Subway[]> {
 const WALK_MPS = 1.35;
 export const walkMin = (m: number) => Math.max(1, Math.round((m * 1.25) / WALK_MPS / 60));
 
-/** Docks with room to park within `radius` metres of a subway station, each tagged with that station. */
-export function docksNearSubway(stations: Station[], subway: Subway[], radius = 300) {
+/** Docks with room to park within `radius` metres of a train entrance (or station), each tagged with the closest one. */
+export function docksNearSubway(stations: Station[], subway: Subway[], radius = 250) {
   const out: { s: Station; stop: Subway; d: number }[] = [];
   for (const s of stations) {
     if (!s.installed || !s.returning || (s.docks != null && s.docks < 2)) continue;

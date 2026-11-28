@@ -6,6 +6,8 @@ Track every Citi Bike dock you've visited, see your progress by neighborhood, an
 
 ## Features
 - **Map of all ~2,500 docks.** Visited docks are blue. Tap any dock for live bikes and open docks, then start a route there or get directions.
+- **Clear the cluster (default).** Picks which docks and the order to get the most docks per minute: goes for tight clusters, never skips a dock that's on the way. On 72 real routes it's 5–13% faster per dock than closest-first, and never slower. **Closest first** is still there.
+- **Best places to ride next.** The densest pockets of docks you haven't done, anywhere in the system, with the subway stop to take there. One tap plans the ride and ends you by a train.
 - **Route planner.** Orders stops with a local search plus random restarts on real bike travel times (fetched in tiles past 100 points). Benchmarked on 120 real routes in 20 neighborhoods: 4–7% shorter than the first version and never worse.
 - **Route basics.** Pick a start (GPS, search, or tap the map), choose any number of stops (1–100), and optionally limit it to one neighborhood.
   1. It gets real bike travel times on the street network (OSRM, bike profile).

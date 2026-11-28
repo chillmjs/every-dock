@@ -76,6 +76,7 @@ export interface Plan {
   done: string[];
   budgetSec?: number;
   finish?: Finish; // extra last leg: drop the bike near home or a subway
+  endsNear?: { why: Finish['why']; note: string }; // the last stop already is by home / a train
 }
 
 export interface Finish extends LatLon {
@@ -129,6 +130,7 @@ export interface Prefs {
   skipFull: boolean;
   minDocks: number; // open spots required at each stop when planning
   strategy?: 'sweep' | 'fastest';
+  style?: 'cluster' | 'nearest'; // replaces strategy: cluster = most docks per minute (default)
   by?: 'stops' | 'time';
   minutes?: number;
   nj: boolean;

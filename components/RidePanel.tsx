@@ -209,8 +209,8 @@ export default function RidePanel(p: Props) {
       <div className="field">
         <span className="lab">Route style</span>
         <div className="seg2" role="group" aria-label="Route style">
-          <button type="button" aria-pressed={(prefs.strategy ?? 'sweep') === 'sweep'} onClick={() => p.onPrefs({ strategy: 'sweep' })}><b>Clear the area</b><span>Every dock near you, no gaps</span></button>
-          <button type="button" aria-pressed={prefs.strategy === 'fastest'} onClick={() => p.onPrefs({ strategy: 'fastest' })}><b>Fastest per dock</b><span>Fewest minutes, may skip some</span></button>
+          <button type="button" aria-pressed={(prefs.style ?? 'cluster') === 'cluster'} onClick={() => p.onPrefs({ style: 'cluster' })}><b>Clear the cluster</b><span>Most docks per minute, nothing skipped on the way</span></button>
+          <button type="button" aria-pressed={prefs.style === 'nearest'} onClick={() => p.onPrefs({ style: 'nearest' })}><b>Closest first</b><span>Every dock around your start, in all directions</span></button>
         </div>
       </div>
       <div className="field">
@@ -248,7 +248,7 @@ export default function RidePanel(p: Props) {
               <div><b>{Math.round((rideSec + plan.stops.length * 60) / 60)}</b><span>minutes</span></div>
             </div>
             <p className="how">
-              {plan.budgetSec ? <>Fits your <b>{Math.round(plan.budgetSec / 60)} min</b>. </> : null}{plan.loop ? 'Loop from ' : 'From '}<b>{plan.start.label}</b>{plan.finish ? <>, ending {plan.finish.why === 'home' ? 'near home' : 'by a train'} at <b>{plan.finish.name}</b></> : null}{plan.area && areaName(plan.area) ? <> in <b>{areaName(plan.area)}</b></> : null}. {fmtDur(rideSec)} riding (about <b>{(rideSec / 60 / Math.max(1, plan.stops.length)).toFixed(1)} min per new dock</b>) plus a minute at each dock.{' '}
+              {plan.budgetSec ? <>Fits your <b>{Math.round(plan.budgetSec / 60)} min</b>. </> : null}{plan.loop ? 'Loop from ' : 'From '}<b>{plan.start.label}</b>{plan.finish ? <>, ending {plan.finish.why === 'home' ? 'near home' : 'by a train'} at <b>{plan.finish.name}</b></> : null}{plan.endsNear ? <>, ending {plan.endsNear.why === 'home' ? 'by home' : 'by a train'} ({plan.endsNear.note})</> : null}{plan.area && areaName(plan.area) ? <> in <b>{areaName(plan.area)}</b></> : null}. {fmtDur(rideSec)} riding (about <b>{(rideSec / 60 / Math.max(1, plan.stops.length)).toFixed(1)} min per new dock</b>) plus a minute at each dock.{' '}
               Classic bike <b>$0</b>, because each leg is its own ride under 45 minutes.{prefs.ebike && prefs.rate > 0 && <> E-bike every leg about <b>${cost.toFixed(2)}</b>.</>}
             </p>
             {plan.approx && <div className="warn">The bike-routing server didn&apos;t answer, so stops are ordered by straight-line distance. Navigate still gives real directions.</div>}
