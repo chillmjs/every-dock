@@ -246,3 +246,5 @@ table.routes{width:100%;border-collapse:collapse;font-size:14.5px}
 .seg2 button b{font-size:15px}.seg2 button span{font-size:12.5px;color:var(--mute);line-height:1.2}
 .seg2 button[aria-pressed=true]{border-color:var(--band);box-shadow:inset 0 0 0 1.5px var(--band);background:color-mix(in srgb,var(--band) 8%,var(--bg))}
 :root[data-theme=dark] .seg2 button[aria-pressed=true]{border-color:#5b8de0;box-shadow:inset 0 0 0 1.5px #5b8de0}
+
+.lg.ring::before{background:#8b96ab;box-shadow:0 0 0 2px #f59e0b}

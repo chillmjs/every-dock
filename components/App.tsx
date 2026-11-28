@@ -239,7 +239,7 @@ export default function App() {
     <>
       <MapView
         stations={stations} visited={visited} areas={areas} areaPct={areaPct} mode={mode} plan={plan} start={start} me={me}
-        selectedArea={selArea} selectedDock={selDock?.id ?? ''} tiles dark={theme.dark} bottomInset={bottomInset} leftInset={leftInset}
+        selectedArea={selArea} selectedDock={selDock?.id ?? ''} tiles dark={theme.dark} minDocks={live && prefs.skipFull ? (prefs.minDocks ?? 2) : 0} bottomInset={bottomInset} leftInset={leftInset}
         onDock={(s) => setSelDock(s)}
         onArea={(id) => { setSelArea(id); setTab('areas'); if (sheetRef.current === 'peek') setSheet('half'); }}
         onReady={(a) => { api.current = a; }}
@@ -266,7 +266,7 @@ export default function App() {
       </div>
       <div className="legend">
         {mode === 'dots'
-          ? <><span className="lg" style={{ ['--c' as string]: '#1a8cff' }}>Visited</span><span className="lg" style={{ ['--c' as string]: '#8b96ab' }}>Not yet</span>{plan && <span className="lg" style={{ ['--c' as string]: '#e8312f' }}>Route</span>}</>
+          ? <><span className="lg" style={{ ['--c' as string]: '#1a8cff' }}>Visited</span><span className="lg" style={{ ['--c' as string]: '#8b96ab' }}>Not yet</span>{live && prefs.skipFull && <span className="lg ring">Too full now</span>}{plan && <span className="lg" style={{ ['--c' as string]: '#e8312f' }}>Route</span>}</>
           : <><span className="lg ramp">0% → 60%+</span><span className="lg" style={{ ['--c' as string]: '#16a34a' }}>Done</span></>}
       </div>
 

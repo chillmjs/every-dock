@@ -30,6 +30,7 @@ interface Props {
   selectedDock: string;
   tiles: boolean;
   dark: boolean;
+  minDocks: number; // unvisited docks with fewer open spots get an orange ring
   bottomInset: () => number;
   leftInset: () => number;
   onDock: (s: Station) => void;
@@ -143,16 +144,17 @@ export default function MapView(p: Props) {
     const sorted = [...p.stations].sort((a, b) => Number(!!p.visited[a.key]) - Number(!!p.visited[b.key]));
     for (const s of sorted) {
       const v = !!p.visited[s.key], out = !s.installed || !s.returning, sel = s.id === p.selectedDock;
+      const tight = !v && !out && s.docks != null && s.docks < p.minDocks;
       const cm = L.circleMarker([s.lat, s.lon], {
-        renderer: G.dotR, radius: v ? r + 0.8 : r, weight: sel ? 3 : out ? 1.5 : 1,
-        color: sel ? '#e8312f' : out ? notC : '#fff', fillColor: v ? '#1a8cff' : notC,
+        renderer: G.dotR, radius: v ? r + 0.8 : r, weight: sel ? 3 : out ? 1.5 : tight ? 2.5 : 1,
+        color: sel ? '#e8312f' : out ? notC : tight ? '#f59e0b' : '#fff', fillColor: v ? '#1a8cff' : notC,
         fillOpacity: out ? 0 : p.mode === 'areas' ? 0.55 : 0.95, opacity: p.mode === 'areas' ? 0.6 : 1,
       }) as L.CircleMarker & { _v?: boolean };
       cm._v = v;
       cm.on('click', (e) => { L.DomEvent.stopPropagation(e); props.current.onDock(s); });
       cm.addTo(G.dots);
     }
-  }, [p.stations, p.visited, p.mode, p.selectedDock, dark]);
+  }, [p.stations, p.visited, p.mode, p.selectedDock, p.minDocks, dark]);
 
   /* neighborhoods */
   useEffect(() => {
