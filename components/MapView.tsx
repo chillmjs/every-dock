@@ -3,6 +3,10 @@ import 'leaflet/dist/leaflet.css';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import L from 'leaflet';
 import { maplibreGL } from '@maplibre/maplibre-gl-leaflet';
+import { setWorkerUrl } from 'maplibre-gl';
+
+// MapLibre's web worker is shipped as a static file (copied on install) so bundling can't break its URL.
+setWorkerUrl('/maplibre-gl-worker.mjs');
 import { useEffect, useRef } from 'react';
 import type { FeatureCollection } from 'geojson';
 import type { Area, LatLon, Plan, StartPoint, Station, VisitedMap } from '@/lib/types';
@@ -76,7 +80,7 @@ export default function MapView(p: Props) {
       try {
         const gl = maplibreGL({ style: `https://tiles.openfreemap.org/styles/${dark ? 'dark' : 'positron'}`, attributionControl: false }).addTo(m);
         const ml = gl.getMaplibreMap();
-        let loaded = false, fails = 0;
+        let loaded = false, fails = 0, fellBack = false;
         ml.on('load', () => {
           loaded = true;
           try { // tune the palette to match the app
@@ -84,7 +88,9 @@ export default function MapView(p: Props) {
             if (!dark && ml.getLayer('background')) ml.setPaintProperty('background', 'background-color', '#f6f5f1');
           } catch { /* style changed upstream; keep defaults */ }
         });
-        ml.on('error', () => { if (!loaded && ++fails === 3) { gl.remove(); drawBase(); } });
+        const fallback = () => { if (!loaded && !fellBack) { fellBack = true; gl.remove(); drawBase(); } };
+        ml.on('error', () => { if (++fails === 3) fallback(); });
+        window.setTimeout(fallback, 12000); // basemap service down or very slow: use the built-in map
         m.attributionControl.addAttribution('<a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a> © <a href="https://www.openmaptiles.org/" target="_blank" rel="noopener">OpenMapTiles</a> © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> · routing <a href="https://project-osrm.org/" target="_blank" rel="noopener">OSRM</a>');
       } catch {
         drawBase(); // no WebGL: fall back to the built-in map
