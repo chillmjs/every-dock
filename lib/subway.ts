@@ -1,0 +1,44 @@
+import { haversine } from './geo';
+import type { LatLon, Station, Subway } from './types';
+
+let cache: Promise<Subway[]> | null = null;
+
+/** Subway stations from our API route (falls back to NY Open Data directly). */
+export function loadSubway(): Promise<Subway[]> {
+  cache ??= fetch('/api/subway')
+    .then((r) => (r.ok ? r.json() : Promise.reject(r.status)))
+    .catch(() => fetch('https://data.ny.gov/resource/39hk-dx4f.json?$limit=2000').then((r) => r.json())
+      .then((rows: { stop_name: string; daytime_routes: string; gtfs_latitude: string; gtfs_longitude: string }[]) =>
+        rows.map((r) => [r.stop_name, r.daytime_routes ?? '', +r.gtfs_latitude, +r.gtfs_longitude] as Subway)))
+    .catch((e) => { cache = null; throw e; });
+  return cache;
+}
+
+const WALK_MPS = 1.35;
+export const walkMin = (m: number) => Math.max(1, Math.round((m * 1.25) / WALK_MPS / 60));
+
+/** Docks with room to park within `radius` metres of a subway station, each tagged with that station. */
+export function docksNearSubway(stations: Station[], subway: Subway[], radius = 300) {
+  const out: { s: Station; stop: Subway; d: number }[] = [];
+  for (const s of stations) {
+    if (!s.installed || !s.returning || (s.docks != null && s.docks < 2)) continue;
+    let best: Subway | null = null, bd = radius;
+    for (const st of subway) {
+      if (Math.abs(st[2] - s.lat) > 0.004 || Math.abs(st[3] - s.lon) > 0.005) continue;
+      const d = haversine(s, { lat: st[2], lon: st[3] });
+      if (d < bd) { bd = d; best = st; }
+    }
+    if (best) out.push({ s, stop: best, d: bd });
+  }
+  return out;
+}
+
+/** Docks with room near a point (home). Widens the search until it finds a few. */
+export function docksNear(stations: Station[], p: LatLon) {
+  const ok = stations.filter((s) => s.installed && s.returning && (s.docks == null || s.docks >= 2));
+  for (const r of [400, 800, 1600]) {
+    const near = ok.filter((s) => haversine(p, s) <= r);
+    if (near.length >= 2 || r === 1600) return near.length ? near : ok.map((s) => ({ s, d: haversine(p, s) })).sort((a, b) => a.d - b.d).slice(0, 3).map((x) => x.s);
+  }
+  return [];
+}

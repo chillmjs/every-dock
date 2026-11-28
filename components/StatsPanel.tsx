@@ -8,7 +8,7 @@ import { CO2_KG_PER_MILE, cumulative, extremes, habits, hullSqMi, nextMilestone,
 const hl = (h: number) => (h === 0 ? '12a' : h < 12 ? `${h}a` : h === 12 ? '12p' : `${h - 12}p`);
 const BORO_ORDER = ['Manhattan', 'Brooklyn', 'Queens', 'Bronx', 'New Jersey'];
 
-export default function StatsPanel({ stats: S, stations, visited, progress, rides }: { stats: Stats | null; stations: Station[]; visited: VisitedMap; progress: AreaProgress[]; rides: Ride[] }) {
+export default function StatsPanel({ stats: S, stations, visited, progress, rides, onShare }: { stats: Stats | null; stations: Station[]; visited: VisitedMap; progress: AreaProgress[]; rides: Ride[]; onShare: () => void }) {
   const done = useMemo(() => stations.filter((s) => visited[s.key]).length, [stations, visited]);
   const boros = useMemo(() => BORO_ORDER.map((b) => {
     const ps = progress.filter((p) => p.area.boro === b);
@@ -49,6 +49,7 @@ export default function StatsPanel({ stats: S, stations, visited, progress, ride
       <p className="mute" style={{ marginTop: 0, fontSize: 14 }}>
         {niceDate(S.firstDay)} to {niceDate(S.lastDay)}. {S.synced ? 'Synced on this device.' : 'Snapshot from Nov 28, 2026. Sync to update it and unlock your top routes.'}
       </p>
+      <button type="button" className="sharebtn" onClick={onShare}>📸 Share my progress <span>Story-size image with your map</span></button>
       <div className="kgrid">
         <div className="k"><p className="big-n">{Math.round(S.totalMin / 60)} h</p><span>riding ({fmt(S.totalMin)} min)</span></div>
         <div className="k"><p className="big-n">{fmt(S.miles)}+</p><span>miles dock to dock, as the crow flies</span></div>

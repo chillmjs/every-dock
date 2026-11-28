@@ -1,5 +1,5 @@
 import { haversine } from './geo';
-import type { LatLon, Leg, Plan, StartPoint, Station } from './types';
+import type { Finish, LatLon, Leg, Plan, StartPoint, Station } from './types';
 
 const OSRM = 'https://routing.openstreetmap.de/routed-bike';
 const TABLE_MAX = 100; // FOSSGIS OSRM table limit
@@ -21,6 +21,25 @@ const coords = (pts: { lat: number; lon: number }[]) => pts.map((p) => `${p.lon.
 
 /* ---------- ordering ---------- */
 type Matrix = number[][];
+
+/**
+ * The public bike router treats NYC Ferry lines as "push your bike" paths with a fixed few minutes,
+ * so Astoria → Upper East Side looks like a 15-minute ride. Nobody walks a bike at 12 m/s, so a
+ * non-cycling step that fast (or one the router calls a ferry) is a ferry.
+ */
+export const isFerry = (s: { mode: string; distance: number; duration: number }) =>
+  /ferry/i.test(s.mode) || (s.mode !== 'cycling' && s.duration > 0 && s.distance > 300 && s.distance / s.duration > 3);
+
+/** Which piece of land a dock is on. Ferries are the only quick way between some of these, so we never route across them by boat. */
+const ISLANDS = new Set(["Roosevelt Island", "Governors Island", "Randall's Island"]);
+export function landOf(s: { hood?: string; r?: string }) {
+  const [boro = '', name = ''] = (s.hood ?? '').split('|');
+  if (ISLANDS.has(name)) return name;
+  if (boro === 'Brooklyn' || boro === 'Queens') return 'Long Island';
+  if (s.r === 'J' || s.r === 'H' || boro === 'NJ') return 'NJ';
+  return boro || '?';
+}
+
 export function pathCost(seq: number[], M: Matrix, loop: boolean) {
   let c = 0, prev = 0;
   for (const j of seq) { c += M[prev][j]; prev = j; }
@@ -267,17 +286,38 @@ export interface PlanInput {
   loop: boolean;
   area: string;
   offline?: boolean; // skip the routing server (e.g. preview builds)
+  finishAt?: FinishTarget;
+  startLand?: string; // landOf() the dock nearest the start
+}
+
+/** Docks you'd be happy to end at (near home / near a subway), and how to describe each. */
+export interface FinishTarget {
+  why: Finish['why'];
+  docks: Station[];
+  note: (d: Station) => string;
+}
+
+/** Bike travel times between points (seconds). Real OSRM times up to 100 points, estimates beyond that or offline. */
+export async function travelMatrix(pts: LatLon[]): Promise<{ M: Matrix; real: boolean }> {
+  if (pts.length <= TABLE_MAX) {
+    try {
+      const j = await getJSON<OsrmTable>(`${OSRM}/table/v1/bike/${coords(pts)}?annotations=duration`);
+      if (j.code === 'Ok') return { M: j.durations.map((row) => row.map((v) => (v == null ? 1e7 : v))), real: true };
+    } catch { /* fall through */ }
+  }
+  return { M: pts.map((a) => pts.map((b) => (haversine(a, b) * DETOUR) / FALLBACK_MPS)), real: false };
 }
 
 interface OsrmTable { code: string; durations: (number | null)[][] }
 interface OsrmRoute {
   code: string;
-  routes: { geometry: { coordinates: [number, number][] }; legs: { distance: number; duration: number; steps: { distance: number; name: string; ref?: string; mode: string; maneuver: { type: string; modifier?: string; exit?: number; bearing_after?: number } }[] }[] }[];
+  routes: { geometry: { coordinates: [number, number][] }; legs: { distance: number; duration: number; steps: { distance: number; duration: number; name: string; ref?: string; mode: string; maneuver: { type: string; modifier?: string; exit?: number; bearing_after?: number } }[] }[] }[];
 }
 
-export async function planRoute({ start, pool, n, loop, area, offline, strategy = 'sweep', budgetSec }: PlanInput): Promise<Plan> {
+export async function planRoute({ start, pool, n, loop, area, offline, strategy = 'sweep', budgetSec, finishAt, startLand }: PlanInput): Promise<Plan> {
   if (budgetSec) n = TABLE_MAX - 2; // consider as many nearby docks as the routing table allows
-  const ranked = pool.map((s) => ({ s, d: haversine(start, s) })).sort((a, b) => a.d - b.d);
+  // Docks across a river count as 2.5× farther: crossing means a bridge detour (or a ferry the router likes to cheat with).
+  const ranked = pool.map((s) => ({ s, d: haversine(start, s) * (startLand && landOf(s) !== startLand ? 2.5 : 1) })).sort((a, b) => a.d - b.d);
   // The routing server's distance table tops out at 100 points (start + 99 docks).
   const useTable = !offline && n + 1 <= TABLE_MAX - 1;
   const K = Math.min(ranked.length, useTable ? Math.min(TABLE_MAX - 1, Math.max(n * 3 + 10, 24)) : Math.max(n * 2, n + 30));
@@ -294,22 +334,64 @@ export async function planRoute({ start, pool, n, loop, area, offline, strategy 
   } catch {
     M = pts.map((a) => pts.map((b) => (haversine(a, b) * DETOUR) / FALLBACK_MPS));
   }
-  const picked = budgetSec ? chooseByTime(M, budgetSec, loop, strategy) : chooseStops(M, n, loop, strategy);
-  const stops = picked.map((i) => cand[i - 1]);
-  const routed = await routeFor(start, stops, loop, !!offline);
+  // Land each point sits on (the start takes its nearest dock's). Straight-line estimates across water get a big penalty.
+  const land = [startLand ?? (cand.length ? landOf(cand[0]) : '?'), ...cand.map(landOf)];
+  if (!tableOk) for (let i = 0; i < pts.length; i++) for (let j = 0; j < pts.length; j++) if (land[i] !== land[j]) M[i][j] *= 3;
+  // Finishing near home / a subway: pretend it's a loop whose "way back" is the ride to the nearest drop-off dock.
+  const est = (a: LatLon, b: LatLon) => (haversine(a, b) * DETOUR) / FALLBACK_MPS;
+  let tail = finishAt?.docks.length ? finishAt : undefined;
+  const setTail = () => { if (tail) for (let i = 1; i < pts.length; i++) M[i][0] = Math.min(...tail.docks.map((d) => est(pts[i], d) * (landOf(d) === land[i] ? 1 : 2))); };
+  setTail();
+  const asLoop = loop || !!tail;
+
+  let stops: Station[] = [], finish: Finish | undefined, routed: Awaited<ReturnType<typeof routeFor>> = { legs: [], geom: null, approx: true };
+  for (let attempt = 0; attempt < 5; attempt++) {
+    if (attempt === 3) { // still finding ferries: stay on the start's side of the water
+      for (let i = 0; i < pts.length; i++) for (let j = 0; j < pts.length; j++) if (land[i] !== land[0] || land[j] !== land[0]) { if (i !== j) M[i][j] = Math.max(M[i][j], 1e7); }
+      if (tail) { const same = tail.docks.filter((d) => landOf(d) === land[0]); if (same.length) { tail = { ...tail, docks: same }; setTail(); } }
+    }
+    const picked = budgetSec ? chooseByTime(M, budgetSec, asLoop, strategy) : chooseStops(M, n, asLoop, strategy);
+    stops = picked.map((i) => cand[i - 1]);
+    finish = undefined;
+    if (tail) {
+      const last: LatLon = stops[stops.length - 1] ?? start;
+      const d = tail.docks.filter((x) => !stops.some((s) => s.id === x.id)).map((x) => ({ x, t: est(last, x) })).sort((a, b) => a.t - b.t)[0]?.x;
+      if (d) finish = { id: d.id, name: d.name, lat: d.lat, lon: d.lon, why: tail.why, note: tail.note(d) };
+    }
+    routed = await routeFor(start, stops, loop, !!offline, finish);
+    const bad = routed.approx ? [] : routed.legs.map((l, k) => (l.ferry ? k : -1)).filter((k) => k >= 0);
+    if (!bad.length) break;
+    // The router took a ferry. Block that crossing (every dock pair between those two pieces of land) and plan again.
+    const way = [0, ...picked, ...(loop ? [0] : [])];
+    for (const k of bad) {
+      if (k >= way.length - 1) { // the drop-off leg: only finish on the same side as the last stop
+        const side = land[way[way.length - 1]];
+        const same = tail?.docks.filter((d) => landOf(d) === side) ?? [];
+        if (tail && same.length) { tail = { ...tail, docks: same }; setTail(); }
+        continue;
+      }
+      const a = land[way[k]], b = land[way[k + 1]];
+      if (a === b) { M[way[k]][way[k + 1]] = M[way[k + 1]][way[k]] = 1e7; continue; }
+      for (let i = 0; i < pts.length; i++) for (let j = 0; j < pts.length; j++)
+        if ((land[i] === a && land[j] === b) || (land[i] === b && land[j] === a)) M[i][j] = 1e7;
+    }
+  }
+  if (!routed.approx && routed.legs.some((l) => l.ferry)) { // last resort: drop the docks across the water
+    const keep = stops.filter((s) => landOf(s) === land[0]);
+    if (keep.length && keep.length < stops.length) { stops = keep; routed = await routeFor(start, stops, loop, !!offline, finish); }
+  }
   const legs = routed.legs, geom = routed.geom;
   const approx = routed.approx; // only true if we couldn't get real street routes
-  void tableOk;
   return {
-    created: Date.now(), start, loop, approx, area, budgetSec,
+    created: Date.now(), start, loop, approx, area, budgetSec, finish,
     stops: stops.map((s) => ({ id: s.id, name: s.name, lat: s.lat, lon: s.lon, key: s.key })),
     legs, geom, done: [],
   };
 }
 
 /** Street route + turn-by-turn for a fixed order of stops (falls back to straight lines). */
-export async function routeFor(start: LatLon, stops: LatLon[], loop: boolean, skip = false): Promise<{ legs: Leg[]; geom: [number, number][] | null; approx: boolean }> {
-  const way = [start, ...stops, ...(loop ? [start] : [])];
+export async function routeFor(start: LatLon, stops: LatLon[], loop: boolean, skip = false, end?: LatLon): Promise<{ legs: Leg[]; geom: [number, number][] | null; approx: boolean }> {
+  const way = [start, ...stops, ...(loop ? [start] : end ? [end] : [])];
   try {
     if (skip) throw new Error('approx');
     const r = await getJSON<OsrmRoute>(`${OSRM}/route/v1/bike/${coords(way)}?steps=true&geometries=geojson&overview=full`, 25000);
@@ -318,10 +400,13 @@ export async function routeFor(start: LatLon, stops: LatLon[], loop: boolean, sk
     return {
       approx: false,
       geom: rt.geometry.coordinates.map(([x, y]) => [+y.toFixed(5), +x.toFixed(5)] as [number, number]),
-      legs: rt.legs.map((l) => ({
-        dist: l.distance, dur: l.duration,
-        steps: l.steps.map((s) => ({ t: s.maneuver.type, m: s.maneuver.modifier ?? '', n: s.name || s.ref || '', d: s.distance, ex: s.maneuver.exit, b: s.maneuver.bearing_after, walk: /push/.test(s.mode) })),
-      })),
+      legs: rt.legs.map((l) => {
+        const ferry = l.steps.some(isFerry);
+        return {
+          dist: l.distance, dur: l.duration, ...(ferry ? { ferry: true } : {}),
+          steps: l.steps.map((s) => ({ t: s.maneuver.type, m: s.maneuver.modifier ?? '', n: s.name || s.ref || '', d: s.distance, ex: s.maneuver.exit, b: s.maneuver.bearing_after, walk: /push/.test(s.mode) && !isFerry(s), ...(isFerry(s) ? { ferry: true } : {}) })),
+        };
+      }),
     };
   } catch {
     return { approx: true, geom: null, legs: way.slice(1).map((p, i) => { const d = haversine(way[i], p) * DETOUR; return { dist: d, dur: d / FALLBACK_MPS, steps: [] }; }) };
@@ -337,7 +422,7 @@ export function gmaps(from: { lat: number; lon: number } | null, to: { lat: numb
 }
 
 export function tripLinks(plan: Plan) {
-  const pts = [plan.start, ...plan.stops, ...(plan.loop ? [plan.start] : [])];
+  const pts = [plan.start, ...plan.stops, ...(plan.loop ? [plan.start] : plan.finish ? [plan.finish] : [])];
   const out: string[] = [];
   for (let i = 0; i < pts.length - 1; i += 4) {
     const seg = pts.slice(i, i + 5);

@@ -1,14 +1,18 @@
 'use client';
 import { useMemo, useState } from 'react';
 import { haversine } from '@/lib/geo';
-import type { AreaProgress, LatLon } from '@/lib/types';
+import type { AreaProgress, Campaign, LatLon, Station, VisitedMap } from '@/lib/types';
 
 type Sort = 'close' | 'left' | 'near' | 'az';
 const BOROS = ['All', 'Manhattan', 'Brooklyn', 'Queens', 'Bronx', 'New Jersey'];
 
-export default function AreasPanel({ progress, selected, start, onSelect, onPlanHere }: {
+export default function AreasPanel({ progress, selected, start, onSelect, onPlanHere, campaign, stations, visited, busy, onCampaign, onRideCampaign, onEndCampaign }: {
   progress: AreaProgress[]; selected: string; start: LatLon | null; onSelect: (id: string) => void; onPlanHere: (id: string) => void;
+  campaign: Campaign | null; stations: Station[]; visited: VisitedMap; busy: boolean;
+  onCampaign: (id: string) => void; onRideCampaign: (i: number) => void; onEndCampaign: () => void;
 }) {
+  const byId = useMemo(() => new Map(stations.map((s) => [s.id, s])), [stations]);
+  const camp = campaign && progress.find((p) => p.area.id === campaign.area);
   const [boro, setBoro] = useState('All');
   const [sort, setSort] = useState<Sort>('close');
   const list = useMemo(() => {
@@ -26,6 +30,31 @@ export default function AreasPanel({ progress, selected, start, onSelect, onPlan
 
   return (
     <div className="view on">
+      {campaign && camp && (() => {
+        const st = campaign.rides.map((r) => { const left = r.ids.filter((id) => { const s = byId.get(id); return s && !visited[s.key]; }).length; return { ...r, left }; });
+        const ridesLeft = st.filter((r) => r.left > 0), minLeft = ridesLeft.reduce((a, r) => a + Math.round((r.min * r.left) / r.ids.length), 0);
+        return (
+          <div className="campaign">
+            <div className="eyebrow">Campaign</div>
+            <div className="ctitle">Finish {camp.area.name}</div>
+            <p className="mute">{ridesLeft.length ? <>{ridesLeft.length} of {st.length} rides left · about {minLeft >= 90 ? `${(minLeft / 60).toFixed(1)} h` : `${minLeft} min`} · {camp.total - camp.done} docks</> : <>All done. {camp.area.name} is 100% 🎉</>}</p>
+            <ol className="clist">
+              {st.map((r, i) => (
+                <li key={i} className={r.left ? '' : 'done'}>
+                  <span className="cn">{r.left ? i + 1 : '✓'}</span>
+                  <span className="ci"><b>Ride {i + 1}</b> · {r.ids.length} docks · ~{r.min} min · {r.mi} mi<br />
+                    <small className="mute">{r.left ? `${r.left} left · starts at ${byId.get(r.ids[0])?.name ?? ''}` : 'Done'}</small></span>
+                  {r.left > 0 && <button type="button" disabled={busy} onClick={() => onRideCampaign(i)}>Ride</button>}
+                </li>
+              ))}
+            </ol>
+            <div className="cacts">
+              <button type="button" disabled={busy} onClick={() => onCampaign(campaign.area)}>Re-plan what&apos;s left</button>
+              <button type="button" onClick={onEndCampaign}>End campaign</button>
+            </div>
+          </div>
+        );
+      })()}
       <div className="seg" role="group" aria-label="Borough">
         {BOROS.map((b) => <button key={b} type="button" aria-pressed={boro === b} onClick={() => setBoro(b)}>{b}</button>)}
       </div>
@@ -50,6 +79,7 @@ export default function AreasPanel({ progress, selected, start, onSelect, onPlan
               {sel && left > 0 && (
                 <span className="areacta">
                   <button type="button" className="pri" onClick={(e) => { e.stopPropagation(); onPlanHere(p.area.id); }}>Plan a route here</button>
+                  {left > 1 && <button type="button" disabled={busy} onClick={(e) => { e.stopPropagation(); onCampaign(p.area.id); }}>Finish it: plan every ride</button>}
                 </span>
               )}
             </li>

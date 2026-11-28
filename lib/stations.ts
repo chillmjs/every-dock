@@ -28,12 +28,12 @@ const fromRow = ([id, name, lat, lon, r, inst, ret, bikes, ebikes, docks]: Stati
 });
 
 /** Live docks: our own API route first, then GBFS directly, then the list bundled with the site. */
-export async function loadStations(): Promise<{ stations: Station[]; live: boolean; updated?: number }> {
+export async function loadStations(): Promise<{ stations: Station[]; live: boolean; updated?: number; stale?: boolean }> {
   try {
     const r = await fetch('/api/stations', { cache: 'no-store' });
     if (!r.ok) throw new Error(String(r.status));
     const j = (await r.json()) as { stations: StationRow[]; updated: number };
-    return { stations: j.stations.map((row) => fromRow(row, true)), live: true, updated: j.updated };
+    return { stations: j.stations.map((row) => fromRow(row, true)), live: true, updated: j.updated, stale: r.headers.get('x-offline') === '1' };
   } catch {
     try {
       const [info, status] = await Promise.all([

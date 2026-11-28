@@ -48,12 +48,14 @@ export interface Step {
   ex?: number;
   b?: number;
   walk?: boolean;
+  ferry?: boolean;
 }
 
 export interface Leg {
   dist: number;
   dur: number;
   steps: Step[];
+  ferry?: boolean; // the router used a ferry on this leg
 }
 
 export interface PlanStop extends LatLon {
@@ -73,7 +75,29 @@ export interface Plan {
   geom: [number, number][] | null;
   done: string[];
   budgetSec?: number;
+  finish?: Finish; // extra last leg: drop the bike near home or a subway
 }
+
+export interface Finish extends LatLon {
+  id: string;
+  name: string;
+  why: 'home' | 'subway';
+  note: string; // e.g. "2 min walk to 181 St (1)"
+}
+
+export interface CampaignRide {
+  ids: string[]; // dock ids in riding order; ride starts by undocking at ids[0]
+  min: number; // estimated minutes incl. a minute per dock
+  mi: number;
+}
+export interface Campaign {
+  area: string;
+  created: number;
+  rides: CampaignRide[];
+}
+
+/** [name, routes, lat, lon] */
+export type Subway = [string, string, number, number];
 
 export interface VisitInfo {
   first: string;
@@ -99,7 +123,8 @@ export interface AreaProgress {
 
 export interface Prefs {
   n: number;
-  end: 'open' | 'loop';
+  end: 'open' | 'loop' | 'home' | 'subway';
+  home?: StartPoint;
   area: string;
   skipFull: boolean;
   minDocks: number; // open spots required at each stop when planning

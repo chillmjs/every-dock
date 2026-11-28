@@ -12,13 +12,16 @@ import type { MapApi } from './MapView';
 import { areaProgress, assignAreas, loadAreas, loadStations } from '@/lib/stations';
 import { buildVisited } from '@/lib/visited';
 import { computeStats, type BakedStats } from '@/lib/stats';
-import { planRoute, routeFor } from '@/lib/planner';
+import { landOf, planRoute, routeFor, type FinishTarget } from '@/lib/planner';
+import { planCampaign } from '@/lib/campaign';
+import { docksNear, docksNearSubway, loadSubway, walkMin } from '@/lib/subway';
+import { drawCard } from '@/lib/shareCard';
 import { CB_ORIGIN, isPayload, mergeRides } from '@/lib/sync';
 import { usePersisted } from '@/lib/storage';
 import { useTheme } from '@/lib/theme';
 import { clamp, dayNY, norm } from '@/lib/format';
 import { haversine } from '@/lib/geo';
-import { DEFAULT_PREFS, type Area, type LatLon, type Plan, type Prefs, type Ride, type StartPoint, type Station } from '@/lib/types';
+import { DEFAULT_PREFS, type Area, type Campaign, type LatLon, type Plan, type Prefs, type Ride, type StartPoint, type Station } from '@/lib/types';
 
 const MapView = dynamic(() => import('./MapView'), { ssr: false, loading: () => <div id="map" /> });
 
@@ -38,6 +41,9 @@ export default function App() {
   const [start, setStart] = usePersisted<StartPoint | null>('start', null);
   const [prefs, setPrefs] = usePersisted<Prefs>('prefs', DEFAULT_PREFS);
   const [syncedAt, setSyncedAt] = usePersisted<number>('syncedAt', 0);
+  const [campaign, setCampaign] = usePersisted<Campaign | null>('campaign', null);
+  const [online, setOnline] = useState(true);
+  const [share, setShare] = useState<{ url: string; blob: Blob } | null>(null);
   const [seen, setSeen, seenLoaded] = usePersisted<Record<string, string>>('seen', {}); // dock key -> first seen (YYYY-MM-DD, '0' = baseline)
   /* ui */
   const [me, setMe] = useState<LatLon | null>(null);
@@ -74,6 +80,7 @@ export default function App() {
       assignAreas(st.stations, ar);
       setStations(st.stations); setLive(st.live); setAreas(ar); setBaked(vis.visited ?? {}); setBakedStats(bs);
       if (!st.live) toast("Live dock data is down, so this is using a saved list");
+      else if (st.stale && st.updated) toast(`Offline: dock status from ${Math.max(1, Math.round((Date.now() / 1000 - st.updated) / 60))} min ago`);
     })();
     return () => { alive = false; };
   }, [toast]);
@@ -92,6 +99,7 @@ export default function App() {
       });
     } catch { /* keep last known */ }
   }, [live, areas]);
+  const refreshLiveRef = useRef(refreshLive); refreshLiveRef.current = refreshLive;
   const riding = !!plan && plan.done.length < plan.stops.length;
   useEffect(() => { // every 30s mid-ride, every minute otherwise
     const t = window.setInterval(() => { if (document.visibilityState === 'visible') refreshLive(); }, riding ? 30000 : 60000);
@@ -189,9 +197,22 @@ export default function App() {
       const pool = stations.filter((s) => eligible(s, p));
       if (!pool.length) { toast(p.area === '__new' ? 'No new docks left to visit' : p.area ? 'Every dock in that area is done already 🎉' : 'No unvisited docks match your options'); return; }
       const byTime = p.by === 'time';
-      const next = await planRoute({ start: st, pool, n: clamp(p.n, 1, 100), loop: p.end === 'loop', area: p.area, strategy: p.strategy ?? 'sweep', budgetSec: byTime ? clamp(p.minutes ?? 45, 10, 600) * 60 : undefined });
+      const near = stations.reduce((b, s) => (haversine(st, s) < haversine(st, b) ? s : b), stations[0]);
+      let finishAt: FinishTarget | undefined;
+      if (p.end === 'home') {
+        if (!p.home) { toast('Set your home first: Finish → Near home → Set home'); return; }
+        const home = p.home;
+        finishAt = { why: 'home', docks: docksNear(stations, home), note: (d) => `${walkMin(haversine(d, home))} min walk home` };
+      } else if (p.end === 'subway') {
+        try {
+          const sub = docksNearSubway(stations, await loadSubway());
+          const tag = new Map(sub.map((x) => [x.s.id, x]));
+          finishAt = { why: 'subway', docks: sub.map((x) => x.s), note: (d) => { const x = tag.get(d.id); return x ? `${walkMin(x.d)} min walk to ${x.stop[0]}${x.stop[1] ? ` (${x.stop[1].replace(/ /g, '·')})` : ''}` : 'near the subway'; } };
+        } catch { toast("Couldn't load subway stations, so it ends at the last dock"); }
+      }
+      const next = await planRoute({ start: st, pool, n: clamp(p.n, 1, 100), loop: p.end === 'loop', area: p.area, strategy: p.strategy ?? 'sweep', budgetSec: byTime ? clamp(p.minutes ?? 45, 10, 600) * 60 : undefined, finishAt, startLand: near ? landOf(near) : undefined });
       setPlan(next); setTab('plan'); setSheet('half'); setSelDock(null);
-      requestAnimationFrame(() => api.current?.fit([next.start, ...next.stops]));
+      requestAnimationFrame(() => api.current?.fit([next.start, ...next.stops, ...(next.finish ? [next.finish] : [])]));
       if (byTime) toast(next.stops.length ? `${next.stops.length} new docks fit in ${p.minutes ?? 45} min` : 'Nothing fits in that time. Try a longer ride.');
       else if (next.stops.length < p.n) toast(`Only ${next.stops.length} unvisited docks fit those options`);
     } catch (e) {
@@ -213,7 +234,7 @@ export default function App() {
     else stops.splice(i, 1);
     setPlanning(true);
     try {
-      const r = await routeFor(plan.start, stops, plan.loop);
+      const r = await routeFor(plan.start, stops, plan.loop, false, plan.finish);
       setPlan({ ...plan, stops, legs: r.legs, geom: r.geom, approx: r.approx, done: plan.done.filter((d) => d !== stopId) });
       toast(alt && alt.d < 1200 ? `Swapped in ${alt.s.name} (${Math.round(alt.d * 3.281)} ft away)` : `Skipped ${old.name}`);
     } finally { setPlanning(false); }
@@ -276,6 +297,82 @@ export default function App() {
       if (sheetRef.current === 'peek') setSheet('half');
     }
   }, [tracking, me, curStop, arrivedId, toast]);
+
+  /* neighborhood campaign: split what's left in an area into a few compact rides */
+  const startCampaign = useCallback(async (areaId: string) => {
+    const left = stations.filter((s) => s.hood === areaId && !visited[s.key] && (!live || s.installed));
+    if (!left.length) { toast('That area is already done 🎉'); return; }
+    setPlanning(true);
+    try {
+      const rides = await planCampaign(left, clamp(prefs.minutes ?? 45, 20, 120) * 60);
+      setCampaign({ area: areaId, created: Date.now(), rides });
+      const tot = rides.reduce((x, r) => x + r.min, 0);
+      toast(`${rides.length} ride${rides.length > 1 ? 's' : ''}, about ${tot >= 90 ? `${(tot / 60).toFixed(1)} h` : `${tot} min`} total`);
+    } catch (e) { toast(`Couldn't plan that: ${(e as Error).message}`); } finally { setPlanning(false); }
+  }, [stations, visited, live, prefs.minutes, setCampaign, toast]);
+
+  const rideCampaign = useCallback(async (i: number) => {
+    if (!campaign) return;
+    const byId = new Map(stations.map((s) => [s.id, s]));
+    const docks = campaign.rides[i].ids.map((id) => byId.get(id)).filter((s): s is Station => !!s && !visited[s.key]);
+    if (!docks.length) { toast('Every dock on that ride is done ✓'); return; }
+    const [first, ...rest] = docks;
+    const st: StartPoint = { lat: first.lat, lon: first.lon, label: first.name, sid: first.id };
+    setPlanning(true);
+    try {
+      const stops = rest.length ? rest : [first];
+      const r = await routeFor(st, stops, false);
+      setStart(st);
+      const next: Plan = { created: Date.now(), start: st, loop: false, approx: r.approx, area: campaign.area, legs: r.legs, geom: r.geom, done: [],
+        stops: stops.map((s) => ({ id: s.id, name: s.name, lat: s.lat, lon: s.lon, key: s.key })) };
+      setPlan(next); setTab('plan'); setSheet('half');
+      requestAnimationFrame(() => api.current?.fit([st, ...stops]));
+      toast(rest.length ? `Start by undocking at ${first.name}. That one counts too.` : `Just one left: ${first.name}`);
+    } finally { setPlanning(false); }
+  }, [campaign, stations, visited, setStart, setPlan, toast]);
+
+  /** Start at the closest dock with the kind of bike you want, preferring one you haven't visited (undocking there counts). */
+  const startWithBike = useCallback((kind: 'ebike' | 'classic') => {
+    const from = me ?? start;
+    if (!from) { locate((p) => { setMe(p); toast('Got you. Tap it again to find a bike.'); }); return; }
+    if (!live) { toast('Live bike counts are down right now'); return; }
+    const has = (s: Station) => s.installed && (kind === 'ebike' ? (s.ebikes ?? 0) > 0 : (s.bikes ?? 0) - (s.ebikes ?? 0) > 0);
+    const best = stations.filter(has).map((s) => ({ s, d: haversine(from, s) - (visited[s.key] ? 0 : 150) })).sort((x, y) => x.d - y.d)[0]?.s;
+    if (!best) { toast(`No ${kind === 'ebike' ? 'e-bikes' : 'classic bikes'} nearby right now`); return; }
+    chooseStart({ lat: best.lat, lon: best.lon, label: best.name, sid: best.id });
+    const n = kind === 'ebike' ? best.ebikes : (best.bikes ?? 0) - (best.ebikes ?? 0);
+    toast(`${best.name}: ${n} ${kind === 'ebike' ? 'e-bike' : 'classic'}${n === 1 ? '' : 's'}${visited[best.key] ? '' : ', and it’s a new dock'} (${Math.round(haversine(from, best) * 3.281)} ft)`);
+  }, [me, start, live, stations, visited, chooseStart, locate, toast]);
+
+  /* share card */
+  const makeShare = useCallback(async () => {
+    const boros = ['Manhattan', 'Brooklyn', 'Queens', 'Bronx'].map((b) => {
+      const ps = progress.filter((p) => p.area.boro === b);
+      return { b, d: ps.reduce((x, p) => x + p.done, 0), t: ps.reduce((x, p) => x + p.total, 0) };
+    }).filter((x) => x.t);
+    try {
+      const blob = await drawCard({ stations, visited, done: doneCount, total: stations.length, miles: stats?.miles, rides: stats?.rides, areasDone: progress.filter((p) => p.done >= p.total).length, boros });
+      setShare((old) => { if (old) URL.revokeObjectURL(old.url); return { blob, url: URL.createObjectURL(blob) }; });
+    } catch { toast("Couldn't draw the card"); }
+  }, [stations, visited, doneCount, stats, progress, toast]);
+  const sendShare = useCallback(async () => {
+    if (!share) return;
+    const file = new File([share.blob], 'every-dock.png', { type: 'image/png' });
+    try {
+      if (navigator.canShare?.({ files: [file] })) { await navigator.share({ files: [file], text: `${doneCount} Citi Bike docks and counting` }); return; }
+    } catch { return; /* user closed the share sheet */ }
+    const a = document.createElement('a'); a.href = share.url; a.download = 'every-dock.png'; a.click();
+  }, [share, doneCount]);
+
+  /* offline: cache the app with a service worker and say when we're running on saved data */
+  useEffect(() => {
+    if ('serviceWorker' in navigator && process.env.NODE_ENV === 'production') navigator.serviceWorker.register('/sw.js').catch(() => {});
+    const up = () => { setOnline(true); refreshLiveRef.current?.(); };
+    const down = () => { setOnline(false); toast("You're offline. Your route and saved dock data still work."); };
+    setOnline(navigator.onLine);
+    window.addEventListener('online', up); window.addEventListener('offline', down);
+    return () => { window.removeEventListener('online', up); window.removeEventListener('offline', down); };
+  }, [toast]);
 
   /* sync handshake with the bookmarklet */
   const ridesRef = useRef(rides); ridesRef.current = rides;
@@ -359,6 +456,7 @@ export default function App() {
         {tab === 'plan' && (
           <RidePanel
             stations={stations} live={live} areas={progress} start={start} plan={plan} prefs={prefs} planning={planning} me={me} newLeft={newLeft}
+            onBike={startWithBike} onSetHome={(h) => { setPrefs({ ...prefs, home: h, end: 'home' }); toast(`Home set: ${h.label}`); }}
             onPrefs={(p) => setPrefs({ ...prefs, ...p })}
             onStart={chooseStart} onLocate={() => locate()} onPlan={() => doPlan()}
             onReplanFromMe={() => locate((p) => doPlan({ ...p, label: 'My location' }))}
@@ -370,6 +468,8 @@ export default function App() {
         )}
         {tab === 'areas' && (
           <AreasPanel progress={progress} selected={selArea} start={start ?? me}
+            campaign={campaign} stations={stations} visited={visited} busy={planning}
+            onCampaign={startCampaign} onRideCampaign={rideCampaign} onEndCampaign={() => setCampaign(null)}
             onSelect={focusArea}
             onPlanHere={(id) => {
               const pts = stations.filter((s) => s.hood === id);
@@ -382,10 +482,24 @@ export default function App() {
             }}
           />
         )}
-        {tab === 'stats' && <StatsPanel stats={stats} stations={stations} visited={visited} progress={progress} rides={rides} />}
+        {tab === 'stats' && <StatsPanel stats={stats} stations={stations} visited={visited} progress={progress} rides={rides} onShare={makeShare} />}
         {tab === 'sync' && <SyncPanel rides={rides.length} syncedAt={syncedAt} manualCount={Object.keys(manual).length} onImport={importRides} onClearManual={() => { setManual({}); toast('Cleared'); }} />}
       </Sheet>
 
+      {share && (
+        <div className="sharebox" role="dialog" aria-label="Share your progress" onClick={() => setShare(null)}>
+          <div onClick={(e) => e.stopPropagation()}>
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src={share.url} alt={`${doneCount} of ${stations.length} Citi Bike docks visited`} />
+            <div className="shareacts">
+              <button type="button" className="pri" onClick={sendShare}>{typeof navigator !== 'undefined' && 'share' in navigator ? 'Share' : 'Download'}</button>
+              <a href={share.url} download="every-dock.png">Save image</a>
+              <button type="button" onClick={() => setShare(null)}>Close</button>
+            </div>
+          </div>
+        </div>
+      )}
+      {!online && <div className="offline-pill">Offline · using saved data</div>}
       <div id="toast" className={toastMsg ? 'on' : ''} role="status" aria-live="polite">{toastMsg}</div>
     </>
   );

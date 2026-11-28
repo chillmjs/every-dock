@@ -10,9 +10,16 @@ Track every Citi Bike dock you've visited, see your progress by neighborhood, an
   1. It gets real bike travel times on the street network (OSRM, bike profile).
   2. It picks which docks to hit. **Clear the area** (the default) takes the N unvisited docks closest to you by bike, so no gaps are left behind. **Fastest per dock** searches for the fewest riding minutes per dock (multi-start greedy plus swaps). Then it finds the provably shortest order for up to 12 stops (Held-Karp), using 2-opt/or-opt for longer trips.
   3. It gives turn-by-turn directions for every leg.
-- **Ride mode.** A "Next stop" card with a big Navigate button (Google Maps bike directions) and Got it ✓ to tick docks off as you go.
+- **Ride mode.** A "Next stop" card with a big Navigate button (Google Maps bike directions) and Got it ✓ to tick docks off as you go. Turn on live GPS and the map follows you, counts down the distance, and buzzes when you reach a dock.
+- **Plan by time.** "I have 45 minutes" fits in as many new docks as possible, including the ride home if it's a loop.
+- **Smarter starts and finishes.** Jump to the nearest dock with an e-bike or a classic right now (preferring one you haven't visited, since undocking counts), and end near a subway station or near home.
+- **No ferries.** The public bike router treats NYC Ferry lines as paths. Every route is checked for ferry legs and re-planned across a bridge or kept on your side of the water.
+- **Neighborhood campaigns.** "Finish it" splits everything left in an area into a few balanced rides with a checklist.
+- **New-dock alerts.** Docks that show up after you started are purple, with a "New docks only" filter.
 - **Areas.** Completion for all 117 neighborhoods plus Jersey City and Hoboken, with a heatmap view on the map. Plan a route inside any area.
 - **Stats.** Hours, miles, money, your e-bike share, streaks, a weekday × hour heatmap, new docks per month, your pace to 100%, top routes and docks.
+- **Share card.** A story-size image of your count and your map, ready for Instagram.
+- **Works offline.** A service worker keeps the app, your route, the last dock data and the map tiles you've seen available underground or on a bridge.
 - **Sync.** A bookmarklet you run on account.citibikenyc.com pulls new rides into the app. It only adds rides, and rides stay in your browser.
 - **Light / dark / system theme.** Toggle it from the map buttons.
 - **Mobile first.** A bottom sheet with three heights on phones and a side panel on desktop. Add it to your home screen and it runs as a standalone app.
@@ -60,6 +67,7 @@ Import the repo on vercel.com/new (framework detected as Next.js, no settings ne
 - Routing: OSRM bike profile on the FOSSGIS server (routing.openstreetmap.de), on OpenStreetMap data. It's free on a fair-use basis.
 - Basemap: OpenFreeMap vector tiles (Positron / Dark), © OpenMapTiles © OpenStreetMap contributors. No API key
 - Neighborhood boundaries: NYC Open Data via click_that_hood
+- Subway stations: MTA via NY Open Data
 
 ## Privacy
 Your synced rides live only in your browser's localStorage. `public/data/visited.json` is public once deployed. Turn on Vercel Deployment Protection if you want the site private.

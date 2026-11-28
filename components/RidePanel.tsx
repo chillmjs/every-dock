@@ -8,6 +8,7 @@ import type { AreaProgress, LatLon, Plan, Prefs, StartPoint, Station } from '@/l
 
 interface Props {
   stations: Station[]; live: boolean; areas: AreaProgress[]; start: StartPoint | null; plan: Plan | null; prefs: Prefs; planning: boolean; me: LatLon | null; newLeft: number;
+  onBike: (kind: 'ebike' | 'classic') => void; onSetHome: (h: StartPoint) => void;
   onPrefs: (p: Partial<Prefs>) => void; onStart: (s: StartPoint) => void; onLocate: () => void; onPlan: () => void; onReplanFromMe: () => void;
   onToggleDone: (id: string) => void; onSwap: (id: string) => void; onClear: () => void;
   tracking: boolean; follow: boolean; arrivedId: string; onStartRide: () => void; onStopRide: () => void; onFollow: () => void; onFocusStop: (p: LatLon) => void;
@@ -120,6 +121,12 @@ export default function RidePanel(p: Props) {
             </ul>
           )}
         </div>
+        {p.live && (
+          <div className="bikebtns">
+            <button type="button" onClick={() => p.onBike('ebike')}>⚡ Nearest e-bike</button>
+            <button type="button" onClick={() => p.onBike('classic')}>🚲 Nearest classic</button>
+          </div>
+        )}
         <div className="startinfo">
           {startDock ? (p.live && startDock.bikes != null ? `${plural(startDock.bikes, 'bike')} here now (${startDock.ebikes} e-bikes)` : areaName(startDock.hood) ?? '') : p.start?.label === 'My location' ? 'Starting from where you are' : ''}
         </div>
@@ -155,9 +162,17 @@ export default function RidePanel(p: Props) {
           <label className="lab" htmlFor="endMode">Finish</label>
           <select id="endMode" value={prefs.end} onChange={(e) => p.onPrefs({ end: e.target.value as Prefs['end'] })}>
             <option value="open">At last dock</option><option value="loop">Back at start</option>
+            <option value="subway">Near a subway</option><option value="home">Near home</option>
           </select>
         </div>
       </div>
+      {prefs.end === 'home' && (
+        <div className="homerow">
+          {prefs.home ? <span>Home: <b>{prefs.home.label}</b></span> : <span className="mute">Set where home is first</span>}
+          <button type="button" disabled={!p.start} onClick={() => p.start && p.onSetHome({ ...p.start, label: p.start.label === 'My location' ? 'Where I was' : p.start.label })}>Use my start</button>
+          <button type="button" disabled={!p.me} onClick={() => p.me && p.onSetHome({ ...p.me, label: 'My location' })}>Use where I am</button>
+        </div>
+      )}
       <div className="field">
         <label className="lab" htmlFor="areaSel">Where</label>
         <select id="areaSel" value={prefs.area} onChange={(e) => p.onPrefs({ area: e.target.value })}>
@@ -208,7 +223,7 @@ export default function RidePanel(p: Props) {
               <div><b>{Math.round((rideSec + plan.stops.length * 60) / 60)}</b><span>minutes</span></div>
             </div>
             <p className="how">
-              {plan.budgetSec ? <>Fits your <b>{Math.round(plan.budgetSec / 60)} min</b>. </> : null}{plan.loop ? 'Loop from ' : 'From '}<b>{plan.start.label}</b>{plan.area && areaName(plan.area) ? <> in <b>{areaName(plan.area)}</b></> : null}. {fmtDur(rideSec)} riding (about <b>{(rideSec / 60 / Math.max(1, plan.stops.length)).toFixed(1)} min per new dock</b>) plus a minute at each dock.{' '}
+              {plan.budgetSec ? <>Fits your <b>{Math.round(plan.budgetSec / 60)} min</b>. </> : null}{plan.loop ? 'Loop from ' : 'From '}<b>{plan.start.label}</b>{plan.finish ? <>, ending {plan.finish.why === 'home' ? 'near home' : 'by the subway'} at <b>{plan.finish.name}</b></> : null}{plan.area && areaName(plan.area) ? <> in <b>{areaName(plan.area)}</b></> : null}. {fmtDur(rideSec)} riding (about <b>{(rideSec / 60 / Math.max(1, plan.stops.length)).toFixed(1)} min per new dock</b>) plus a minute at each dock.{' '}
               Classic bike <b>$0</b>, because each leg is its own ride under 45 minutes.{prefs.ebike && prefs.rate > 0 && <> E-bike every leg about <b>${cost.toFixed(2)}</b>.</>}
             </p>
             {plan.approx && <div className="warn">The bike-routing server didn&apos;t answer, so stops are ordered by straight-line distance. Navigate still gives real directions.</div>}
@@ -239,6 +254,7 @@ export default function RidePanel(p: Props) {
                   </>}
                   {s && p.live && s.docks === 0 && !isDone && (() => { const pk = parkNear(s); return pk ? <span className="chip warnc">Park at {pk.x.name} ({fmtDist(pk.d)}), undock here</span> : null; })()}
                   {l.steps.some((x) => x.walk) && <span className="chip">Walk the bike a bit</span>}
+                  {l.ferry && <span className="chip bad">⛴ Uses a ferry. Re-plan or take a bridge.</span>}
                   {prefs.ebike && prefs.rate > 0 && <span className="chip">≈${legCost(l.dur).toFixed(2)} e-bike</span>}
                 </div>
                 {steps.length > 0 && (
@@ -260,6 +276,13 @@ export default function RidePanel(p: Props) {
               </article>
             );
           })}
+          {plan.finish && (() => { const l = plan.legs[plan.legs.length - 1], last = plan.stops[plan.stops.length - 1] ?? plan.start; return (
+            <article className="leg finish">
+              <header onClick={() => p.onFocusStop(plan.finish!)}><span className="num">{plan.finish.why === 'home' ? '⌂' : 'Ⓜ'}</span><span className="nm">Drop the bike at {plan.finish.name}<br /><small className="mute">{plan.finish.note}</small></span>
+                <span className="meta">{l ? <>{fmtDist(l.dist)}<br />{fmtDur(l.dur)}</> : null}</span></header>
+              <div className="lacts"><a href={gmaps(last, plan.finish)} target="_blank" rel="noopener noreferrer">Navigate ↗</a></div>
+            </article>
+          ); })()}
           {plan.loop && (
             <article className="leg">
               <header><span className="num">⟲</span><span className="nm">Back to {plan.start.label}</span>
