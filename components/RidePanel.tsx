@@ -44,6 +44,10 @@ export default function RidePanel(p: Props) {
   const curFrom = plan && curIdx >= 0 ? (curIdx === 0 ? plan.start : plan.stops[curIdx - 1]) : null;
   const curStation = cur ? byId.get(cur.id) : undefined;
   const areaName = (id: string) => p.areas.find((a) => a.area.id === id)?.area.name;
+  /** For a full dock: the closest dock with room to park, so you can walk over and undock there. */
+  const parkNear = (s: { lat: number; lon: number; id: string }) => stations
+    .filter((x) => x.id !== s.id && x.installed && x.returning && (x.docks ?? 0) > 0)
+    .map((x) => ({ x, d: haversine(s, x) })).sort((a, b) => a.d - b.d)[0];
 
   return (
     <div className="view on">
@@ -57,8 +61,10 @@ export default function RidePanel(p: Props) {
           </div>
           {curStation && p.live && curStation.docks != null && curStation.docks <= 1 && (
             <div className="nwarn">
-              {curStation.docks === 0 ? <><b>This dock just filled up.</b> You couldn&apos;t dock there right now.</> : <><b>Only 1 open spot left.</b> It might be gone when you arrive.</>}
-              <button type="button" onClick={() => p.onSwap(cur.id)} disabled={p.planning}>Swap for a nearby dock</button>
+              {curStation.docks === 0
+                ? (() => { const pk = parkNear(curStation); return <><b>Full right now.</b> {pk ? <>Park at <b>{pk.x.name}</b> ({fmtDist(pk.d)} away), walk over, and undock a bike here. That counts.</> : <>You can&apos;t dock here right now.</>}</>; })()
+                : <><b>Only 1 open spot left.</b> It might be gone when you arrive.</>}
+              <button type="button" onClick={() => p.onSwap(cur.id)} disabled={p.planning}>Swap for a nearby dock instead</button>
             </div>
           )}
           <div className="acts">
@@ -136,17 +142,23 @@ export default function RidePanel(p: Props) {
           <button type="button" aria-pressed={prefs.strategy === 'fastest'} onClick={() => p.onPrefs({ strategy: 'fastest' })}><b>Fastest per dock</b><span>Fewest minutes, may skip some</span></button>
         </div>
       </div>
-      <details className="field opts">
-        <summary>Options</summary>
-        <label className="chk"><input type="checkbox" checked={prefs.skipFull} onChange={(e) => p.onPrefs({ skipFull: e.target.checked })} /> Only plan to docks with room to dock</label>
+      <div className="field">
+        <label className="switch">
+          <input type="checkbox" checked={!prefs.skipFull} onChange={(e) => p.onPrefs({ skipFull: !e.target.checked })} />
+          <span className="sw" aria-hidden="true" />
+          <span><b>Include full docks</b><br /><span className="mute">{prefs.skipFull ? 'Off: only docks with room to park' : 'On: for a full dock, park nearby and undock a bike there. Starting a ride counts too.'}</span></span>
+        </label>
         {prefs.skipFull && (
           <div className="inline">
-            <label className="lab" htmlFor="minDocks">At least</label>
+            <label className="lab" htmlFor="minDocks">Need at least</label>
             <select id="minDocks" value={prefs.minDocks ?? 2} onChange={(e) => p.onPrefs({ minDocks: +e.target.value })}>
               <option value={1}>1 open spot</option><option value={2}>2 open spots (safer)</option><option value={3}>3 open spots (safest)</option>
             </select>
           </div>
         )}
+      </div>
+      <details className="field opts">
+        <summary>Options</summary>
         <label className="chk"><input type="checkbox" checked={prefs.nj} onChange={(e) => p.onPrefs({ nj: e.target.checked })} /> Include Jersey City &amp; Hoboken</label>
         <label className="chk"><input type="checkbox" checked={prefs.ebike} onChange={(e) => p.onPrefs({ ebike: e.target.checked })} /> Show e-bike cost</label>
         <label className="lab" htmlFor="rate">Your e-bike rate ($/min)</label>
@@ -194,6 +206,7 @@ export default function RidePanel(p: Props) {
                     <span className={`chip ${s.docks <= 1 ? 'bad' : s.docks <= 3 ? 'warnc' : 'ok'}`}>{s.docks === 0 ? 'Full right now' : s.docks === 1 ? 'Only 1 spot left' : plural(s.docks, 'open dock')}</span>
                     <span className="chip">{plural(s.ebikes ?? 0, 'e-bike')}</span>
                   </>}
+                  {s && p.live && s.docks === 0 && !isDone && (() => { const pk = parkNear(s); return pk ? <span className="chip warnc">Park at {pk.x.name} ({fmtDist(pk.d)}), undock here</span> : null; })()}
                   {l.steps.some((x) => x.walk) && <span className="chip">Walk the bike a bit</span>}
                   {prefs.ebike && prefs.rate > 0 && <span className="chip">≈${legCost(l.dur).toFixed(2)} e-bike</span>}
                 </div>
