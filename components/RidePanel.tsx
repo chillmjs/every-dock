@@ -7,9 +7,10 @@ import { haversine } from '@/lib/geo';
 import type { AreaProgress, LatLon, Plan, Prefs, StartPoint, Station } from '@/lib/types';
 
 interface Props {
-  stations: Station[]; live: boolean; areas: AreaProgress[]; start: StartPoint | null; plan: Plan | null; prefs: Prefs; planning: boolean; me: LatLon | null;
+  stations: Station[]; live: boolean; areas: AreaProgress[]; start: StartPoint | null; plan: Plan | null; prefs: Prefs; planning: boolean; me: LatLon | null; newLeft: number;
   onPrefs: (p: Partial<Prefs>) => void; onStart: (s: StartPoint) => void; onLocate: () => void; onPlan: () => void; onReplanFromMe: () => void;
-  onToggleDone: (id: string) => void; onSwap: (id: string) => void; onClear: () => void; onFocusStop: (p: LatLon) => void;
+  onToggleDone: (id: string) => void; onSwap: (id: string) => void; onClear: () => void;
+  tracking: boolean; follow: boolean; arrivedId: string; onStartRide: () => void; onStopRide: () => void; onFollow: () => void; onFocusStop: (p: LatLon) => void;
 }
 
 const TAX = 1.08875; // NYC sales tax on rides
@@ -52,9 +53,14 @@ export default function RidePanel(p: Props) {
   return (
     <div className="view on">
       {plan && cur && curFrom && (
-        <div className="next">
+        <div className={`next${p.tracking && p.me && (p.arrivedId === cur.id || haversine(p.me, cur) < 40) ? ' arrived' : ''}`}>
           <div className="eyebrow">Next stop · {curIdx + 1} of {plan.stops.length}</div>
           <div className="nm">{cur.name}</div>
+          {p.tracking && p.me && (
+            p.arrivedId === cur.id || haversine(p.me, cur) < 40
+              ? <div className="here">📍 You&apos;re here. Dock it, then tap Got it.</div>
+              : <div className="live"><span className="dot" />{fmtDist(haversine(p.me, cur))} away</div>
+          )}
           <div className="meta">
             {fmtDist(plan.legs[curIdx].dist)} · {fmtDur(plan.legs[curIdx].dur)} by bike
             {curStation && p.live && curStation.docks != null && <> · {curStation.docks === 0 ? <b>full right now</b> : plural(curStation.docks, 'open dock')}</>}
@@ -70,6 +76,14 @@ export default function RidePanel(p: Props) {
           <div className="acts">
             <a href={gmaps(p.me ?? curFrom, cur)} target="_blank" rel="noopener noreferrer">Navigate ↗</a>
             <button type="button" onClick={() => p.onToggleDone(cur.id)}>Got it ✓</button>
+          </div>
+          <div className="ridectl">
+            {!p.tracking
+              ? <button type="button" onClick={p.onStartRide}>▶ Start ride mode <span>live GPS + auto check-in</span></button>
+              : <>
+                  {!p.follow && <button type="button" onClick={p.onFollow}>◎ Follow me</button>}
+                  <button type="button" onClick={p.onStopRide}>■ Stop ride mode</button>
+                </>}
           </div>
           <div className="bar"><i style={{ width: `${(plan.done.length / plan.stops.length) * 100}%` }} /></div>
         </div>
@@ -111,16 +125,32 @@ export default function RidePanel(p: Props) {
         </div>
       </div>
 
+      <div className="seg3" role="group" aria-label="Plan by">
+        <button type="button" aria-pressed={(prefs.by ?? 'stops') === 'stops'} onClick={() => p.onPrefs({ by: 'stops' })}>Number of docks</button>
+        <button type="button" aria-pressed={prefs.by === 'time'} onClick={() => p.onPrefs({ by: 'time' })}>Time I have</button>
+      </div>
       <div className="field two-col">
-        <div>
-          <label className="lab" htmlFor="nStops">New docks</label>
-          <div className="stepper">
-            <button type="button" aria-label="Fewer stops" onClick={() => p.onPrefs({ n: clamp(prefs.n - 1, 1, 100) })}>−</button>
-            <input id="nStops" type="number" inputMode="numeric" min={1} max={100} value={prefs.n}
-              onChange={(e) => p.onPrefs({ n: clamp(Math.round(+e.target.value || 1), 1, 100) })} />
-            <button type="button" aria-label="More stops" onClick={() => p.onPrefs({ n: clamp(prefs.n + 1, 1, 100) })}>+</button>
+        {prefs.by === 'time' ? (
+          <div>
+            <label className="lab" htmlFor="mins">Minutes</label>
+            <div className="stepper">
+              <button type="button" aria-label="Less time" onClick={() => p.onPrefs({ minutes: clamp((prefs.minutes ?? 45) - 5, 10, 600) })}>−</button>
+              <input id="mins" type="number" inputMode="numeric" min={10} max={600} step={5} value={prefs.minutes ?? 45}
+                onChange={(e) => p.onPrefs({ minutes: clamp(Math.round(+e.target.value || 10), 10, 600) })} />
+              <button type="button" aria-label="More time" onClick={() => p.onPrefs({ minutes: clamp((prefs.minutes ?? 45) + 5, 10, 600) })}>+</button>
+            </div>
           </div>
-        </div>
+        ) : (
+          <div>
+            <label className="lab" htmlFor="nStops">New docks</label>
+            <div className="stepper">
+              <button type="button" aria-label="Fewer stops" onClick={() => p.onPrefs({ n: clamp(prefs.n - 1, 1, 100) })}>−</button>
+              <input id="nStops" type="number" inputMode="numeric" min={1} max={100} value={prefs.n}
+                onChange={(e) => p.onPrefs({ n: clamp(Math.round(+e.target.value || 1), 1, 100) })} />
+              <button type="button" aria-label="More stops" onClick={() => p.onPrefs({ n: clamp(prefs.n + 1, 1, 100) })}>+</button>
+            </div>
+          </div>
+        )}
         <div>
           <label className="lab" htmlFor="endMode">Finish</label>
           <select id="endMode" value={prefs.end} onChange={(e) => p.onPrefs({ end: e.target.value as Prefs['end'] })}>
@@ -132,6 +162,7 @@ export default function RidePanel(p: Props) {
         <label className="lab" htmlFor="areaSel">Where</label>
         <select id="areaSel" value={prefs.area} onChange={(e) => p.onPrefs({ area: e.target.value })}>
           <option value="">Anywhere near my start</option>
+          {(p.newLeft > 0 || prefs.area === '__new') && <option value="__new">✨ New docks only ({p.newLeft} left)</option>}
           {sortedAreas.map((a) => <option key={a.area.id} value={a.area.id}>{a.area.name}, {a.area.boro} ({a.total - a.done} left)</option>)}
         </select>
       </div>
@@ -177,7 +208,7 @@ export default function RidePanel(p: Props) {
               <div><b>{Math.round((rideSec + plan.stops.length * 60) / 60)}</b><span>minutes</span></div>
             </div>
             <p className="how">
-              {plan.loop ? 'Loop from ' : 'From '}<b>{plan.start.label}</b>{plan.area && areaName(plan.area) ? <> in <b>{areaName(plan.area)}</b></> : null}. {fmtDur(rideSec)} riding (about <b>{(rideSec / 60 / Math.max(1, plan.stops.length)).toFixed(1)} min per new dock</b>) plus a minute at each dock.{' '}
+              {plan.budgetSec ? <>Fits your <b>{Math.round(plan.budgetSec / 60)} min</b>. </> : null}{plan.loop ? 'Loop from ' : 'From '}<b>{plan.start.label}</b>{plan.area && areaName(plan.area) ? <> in <b>{areaName(plan.area)}</b></> : null}. {fmtDur(rideSec)} riding (about <b>{(rideSec / 60 / Math.max(1, plan.stops.length)).toFixed(1)} min per new dock</b>) plus a minute at each dock.{' '}
               Classic bike <b>$0</b>, because each leg is its own ride under 45 minutes.{prefs.ebike && prefs.rate > 0 && <> E-bike every leg about <b>${cost.toFixed(2)}</b>.</>}
             </p>
             {plan.approx && <div className="warn">The bike-routing server didn&apos;t answer, so stops are ordered by straight-line distance. Navigate still gives real directions.</div>}

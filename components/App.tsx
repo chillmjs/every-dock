@@ -16,7 +16,7 @@ import { planRoute, routeFor } from '@/lib/planner';
 import { CB_ORIGIN, isPayload, mergeRides } from '@/lib/sync';
 import { usePersisted } from '@/lib/storage';
 import { useTheme } from '@/lib/theme';
-import { clamp, dayNY } from '@/lib/format';
+import { clamp, dayNY, norm } from '@/lib/format';
 import { haversine } from '@/lib/geo';
 import { DEFAULT_PREFS, type Area, type LatLon, type Plan, type Prefs, type Ride, type StartPoint, type Station } from '@/lib/types';
 
@@ -38,6 +38,7 @@ export default function App() {
   const [start, setStart] = usePersisted<StartPoint | null>('start', null);
   const [prefs, setPrefs] = usePersisted<Prefs>('prefs', DEFAULT_PREFS);
   const [syncedAt, setSyncedAt] = usePersisted<number>('syncedAt', 0);
+  const [seen, setSeen, seenLoaded] = usePersisted<Record<string, string>>('seen', {}); // dock key -> first seen (YYYY-MM-DD, '0' = baseline)
   /* ui */
   const [me, setMe] = useState<LatLon | null>(null);
   const [tab, setTab] = useState<Tab>('plan');
@@ -46,6 +47,11 @@ export default function App() {
   const [selArea, setSelArea] = useState('');
   const [selDock, setSelDock] = useState<Station | null>(null);
   const [planning, setPlanning] = useState(false);
+  const [tracking, setTracking] = useState(false);
+  const [follow, setFollow] = useState(true);
+  const [arrivedId, setArrivedId] = useState('');
+  const watchId = useRef<number | null>(null);
+  const followRef = useRef(follow); followRef.current = follow;
   const [toastMsg, setToastMsg] = useState('');
   const api = useRef<MapApi | null>(null);
   const theme = useTheme();
@@ -99,6 +105,33 @@ export default function App() {
   const doneCount = useMemo(() => stations.filter((s) => visited[s.key]).length, [stations, visited]);
   const stats = useMemo(() => computeStats(rides, stations) ?? (bakedStats ? { ...bakedStats, synced: false } : null), [rides, stations, bakedStats]);
 
+  /* new-dock alerts: remember every dock we've seen; anything that shows up later is new */
+  const seenDone = useRef(false);
+  useEffect(() => {
+    if (!seenLoaded || !live || !stations.length) return;
+    (async () => {
+      const today = new Date().toLocaleDateString('en-CA', { timeZone: 'America/New_York' });
+      let base: Set<string> | null = null;
+      if (!Object.keys(seen).length) {
+        const rows: [string, number, number, string][] = await fetch('/data/docks-fallback.json').then((r) => r.json()).catch(() => []);
+        base = new Set(rows.map((r) => norm(r[0])));
+      }
+      const add: Record<string, string> = {};
+      for (const s of stations) if (!(s.key in seen)) add[s.key] = base ? (base.has(s.key) ? '0' : today) : today;
+      const fresh = Object.keys(add).filter((k) => add[k] !== '0' && !visited[k]);
+      if (Object.keys(add).length) setSeen((prev) => ({ ...add, ...prev }));
+      if (fresh.length && !seenDone.current) toast(fresh.length === 1 ? `New dock: ${stations.find((s) => s.key === fresh[0])?.name}` : `${fresh.length} new docks opened. Plan → Where → New docks`);
+      seenDone.current = true;
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [seenLoaded, live, stations]);
+  const newKeys = useMemo(() => {
+    const cut = Date.now() - 60 * 864e5, out = new Set<string>();
+    for (const s of stations) { const d = seen[s.key]; if (d && d !== '0' && Date.parse(d) >= cut) out.add(s.key); }
+    return out;
+  }, [stations, seen]);
+  const newLeft = useMemo(() => stations.filter((s) => newKeys.has(s.key) && !visited[s.key]).length, [stations, newKeys, visited]);
+
   /* map insets so routes aren't hidden under the sheet */
   const isDesk = () => typeof window !== 'undefined' && window.matchMedia('(min-width: 900px)').matches;
   const bottomInset = useCallback(() => (isDesk() ? 0 : sheetRef.current === 'peek' ? 140 : sheetRef.current === 'half' ? window.innerHeight * 0.52 : window.innerHeight * 0.85), []);
@@ -139,11 +172,12 @@ export default function App() {
   const eligible = useCallback((s: Station, p: Prefs) => {
     if (visited[s.key]) return false;
     if (live && (!s.installed || !s.returning)) return false;
-    if (!p.nj && s.r !== 'N' && !p.area.startsWith('NJ|')) return false;
+    if (!p.nj && s.r !== 'N' && !p.area.startsWith('NJ|') && p.area !== '__new') return false;
     if (p.skipFull && live && (s.docks ?? 0) < (p.minDocks ?? 2)) return false;
+    if (p.area === '__new') return newKeys.has(s.key);
     if (p.area && s.hood !== p.area) return false;
     return true;
-  }, [visited, live]);
+  }, [visited, live, newKeys]);
 
   const doPlan = useCallback(async (from?: StartPoint, override?: Partial<Prefs>) => {
     const p = { ...prefs, ...override };
@@ -153,11 +187,13 @@ export default function App() {
     try {
       await refreshLive();
       const pool = stations.filter((s) => eligible(s, p));
-      if (!pool.length) { toast(p.area ? 'Every dock in that area is done already 🎉' : 'No unvisited docks match your options'); return; }
-      const next = await planRoute({ start: st, pool, n: clamp(p.n, 1, 100), loop: p.end === 'loop', area: p.area, strategy: p.strategy ?? 'sweep' });
+      if (!pool.length) { toast(p.area === '__new' ? 'No new docks left to visit' : p.area ? 'Every dock in that area is done already 🎉' : 'No unvisited docks match your options'); return; }
+      const byTime = p.by === 'time';
+      const next = await planRoute({ start: st, pool, n: clamp(p.n, 1, 100), loop: p.end === 'loop', area: p.area, strategy: p.strategy ?? 'sweep', budgetSec: byTime ? clamp(p.minutes ?? 45, 10, 600) * 60 : undefined });
       setPlan(next); setTab('plan'); setSheet('half'); setSelDock(null);
       requestAnimationFrame(() => api.current?.fit([next.start, ...next.stops]));
-      if (next.stops.length < p.n) toast(`Only ${next.stops.length} unvisited docks fit those options`);
+      if (byTime) toast(next.stops.length ? `${next.stops.length} new docks fit in ${p.minutes ?? 45} min` : 'Nothing fits in that time. Try a longer ride.');
+      else if (next.stops.length < p.n) toast(`Only ${next.stops.length} unvisited docks fit those options`);
     } catch (e) {
       toast(`Couldn't plan that route: ${(e as Error).message}`);
     } finally { setPlanning(false); }
@@ -209,6 +245,38 @@ export default function App() {
     setSyncedAt(Date.now());
   }, [setRides, setSyncedAt, toast]);
 
+  /* ride mode: live GPS, follow-me map, arrival check-in */
+  const stopRide = useCallback(() => {
+    if (watchId.current != null) navigator.geolocation.clearWatch(watchId.current);
+    watchId.current = null; setTracking(false);
+  }, []);
+  const startRide = useCallback(() => {
+    if (!navigator.geolocation) { toast('Location is not available on this device'); return; }
+    if (watchId.current != null) return;
+    setFollow(true); setTracking(true);
+    watchId.current = navigator.geolocation.watchPosition(
+      (pos) => {
+        const q = { lat: pos.coords.latitude, lon: pos.coords.longitude };
+        setMe(q);
+        if (followRef.current) api.current?.pan(q);
+      },
+      (err) => { toast(err.code === 1 ? 'Location is blocked. Allow it to use ride mode.' : 'Lost your location for a moment'); if (err.code === 1) stopRide(); },
+      { enableHighAccuracy: true, maximumAge: 4000, timeout: 20000 },
+    );
+    toast('Ride mode on: following you');
+  }, [stopRide, toast]);
+  useEffect(() => () => { if (watchId.current != null) navigator.geolocation.clearWatch(watchId.current); }, []);
+  const curStop = plan ? plan.stops.find((s) => !plan.done.includes(s.id)) : undefined;
+  useEffect(() => {
+    if (!tracking || !me || !curStop || arrivedId === curStop.id) return;
+    if (haversine(me, curStop) < 40) {
+      setArrivedId(curStop.id);
+      try { navigator.vibrate?.([80, 60, 80]); } catch { /* not supported */ }
+      toast(`You're at ${curStop.name}. Dock it, then tap Got it`);
+      if (sheetRef.current === 'peek') setSheet('half');
+    }
+  }, [tracking, me, curStop, arrivedId, toast]);
+
   /* sync handshake with the bookmarklet */
   const ridesRef = useRef(rides); ridesRef.current = rides;
   useEffect(() => {
@@ -239,10 +307,11 @@ export default function App() {
     <>
       <MapView
         stations={stations} visited={visited} areas={areas} areaPct={areaPct} mode={mode} plan={plan} start={start} me={me}
-        selectedArea={selArea} selectedDock={selDock?.id ?? ''} tiles dark={theme.dark} minDocks={live && prefs.skipFull ? (prefs.minDocks ?? 2) : 0} bottomInset={bottomInset} leftInset={leftInset}
+        selectedArea={selArea} selectedDock={selDock?.id ?? ''} newKeys={newKeys} tiles dark={theme.dark} minDocks={live && prefs.skipFull ? (prefs.minDocks ?? 2) : 0} bottomInset={bottomInset} leftInset={leftInset}
         onDock={(s) => setSelDock(s)}
         onArea={(id) => { setSelArea(id); setTab('areas'); if (sheetRef.current === 'peek') setSheet('half'); }}
         onReady={(a) => { api.current = a; }}
+        onUserMove={() => { if (followRef.current && watchId.current != null) setFollow(false); }}
       />
       <Hud done={doneCount} total={stations.length} onClick={() => { setTab('stats'); setSheet(isDesk() ? sheet : 'full'); }} />
       <div className="mapbtns">
@@ -266,13 +335,13 @@ export default function App() {
       </div>
       <div className="legend">
         {mode === 'dots'
-          ? <><span className="lg" style={{ ['--c' as string]: '#1a8cff' }}>Visited</span><span className="lg" style={{ ['--c' as string]: '#8b96ab' }}>Not yet</span>{live && prefs.skipFull && <span className="lg ring">Too full now</span>}{plan && <span className="lg" style={{ ['--c' as string]: '#e8312f' }}>Route</span>}</>
+          ? <><span className="lg" style={{ ['--c' as string]: '#1a8cff' }}>Visited</span><span className="lg" style={{ ['--c' as string]: '#8b96ab' }}>Not yet</span>{newLeft > 0 && <span className="lg" style={{ ['--c' as string]: '#a855f7' }}>New</span>}{live && prefs.skipFull && <span className="lg ring">Too full now</span>}{plan && <span className="lg" style={{ ['--c' as string]: '#e8312f' }}>Route</span>}</>
           : <><span className="lg ramp">0% → 60%+</span><span className="lg" style={{ ['--c' as string]: '#16a34a' }}>Done</span></>}
       </div>
 
       {selDock && (
         <DockCard
-          s={selDock} visit={visited[selDock.key]} live={live} area={areas.find((a) => a.id === selDock.hood)} me={me}
+          s={selDock} isNew={newKeys.has(selDock.key) ? seen[selDock.key] : undefined} visit={visited[selDock.key]} live={live} area={areas.find((a) => a.id === selDock.hood)} me={me}
           onClose={() => setSelDock(null)}
           onStart={() => { chooseStart({ lat: selDock.lat, lon: selDock.lon, label: selDock.name, sid: selDock.id }); setSelDock(null); setTab('plan'); if (sheet === 'peek') setSheet('half'); }}
           onToggle={() => toggleManual(selDock)}
@@ -289,11 +358,13 @@ export default function App() {
       }>
         {tab === 'plan' && (
           <RidePanel
-            stations={stations} live={live} areas={progress} start={start} plan={plan} prefs={prefs} planning={planning} me={me}
+            stations={stations} live={live} areas={progress} start={start} plan={plan} prefs={prefs} planning={planning} me={me} newLeft={newLeft}
             onPrefs={(p) => setPrefs({ ...prefs, ...p })}
             onStart={chooseStart} onLocate={() => locate()} onPlan={() => doPlan()}
             onReplanFromMe={() => locate((p) => doPlan({ ...p, label: 'My location' }))}
-            onToggleDone={toggleDone} onSwap={swapStop} onClear={() => setPlan(null)}
+            onToggleDone={toggleDone} onSwap={swapStop} onClear={() => { setPlan(null); stopRide(); }}
+            tracking={tracking} follow={follow} arrivedId={arrivedId} onStartRide={startRide} onStopRide={stopRide}
+            onFollow={() => { setFollow(true); if (me) api.current?.pan(me); }}
             onFocusStop={(p) => { api.current?.fly(p, 16); if (!isDesk()) setSheet('peek'); }}
           />
         )}

@@ -81,7 +81,7 @@ const bestOrder = (seq: number[], M: Matrix, loop: boolean) => (seq.length <= EX
 export type Strategy = 'sweep' | 'fastest';
 
 /** Nearest-neighbour chain over a fixed set, then 2-opt/or-opt (or exact for small sets). */
-function orderSet(set: number[], M: Matrix, loop: boolean) {
+export function orderSet(set: number[], M: Matrix, loop: boolean) {
   if (set.length <= EXACT_MAX) return exactOrder(set, M, loop);
   const left = new Set(set), seq: number[] = [];
   let cur = 0;
@@ -104,7 +104,7 @@ export function chooseStops(M: Matrix, n: number, loop: boolean, strategy: Strat
   n = Math.min(n, K);
   if (strategy === 'sweep') {
     const set = Array.from({ length: K }, (_, i) => i + 1).sort((a, b) => M[0][a] - M[0][b]).slice(0, n);
-    return orderSet(set, M, loop);
+    return smoothEdge(orderSet(set, M, loop), M, loop);
   }
   const seeds = Array.from({ length: K }, (_, i) => i + 1).sort((a, b) => M[0][a] - M[0][b]).slice(0, Math.min(K, n <= 12 ? 6 : 2));
   let best: number[] = [], bestC = Infinity;
@@ -166,9 +166,101 @@ export function chooseStops(M: Matrix, n: number, loop: boolean, strategy: Strat
   return best;
 }
 
+/**
+ * A pure "closest n by bike" set has a ragged edge: docks a few seconds past the cutoff end up sitting
+ * right beside the route while it detours out to an outlier on the rim. Swap rim outliers for
+ * near-miss docks that are basically on the way. The inner ~70% of the set is never touched, so
+ * nothing close to the start gets skipped.
+ */
+export function smoothEdge(seq: number[], M: Matrix, loop: boolean): number[] {
+  if (seq.length < 4) return seq;
+  const K = M.length - 1;
+  const r = seq.map((i) => M[0][i]).sort((a, b) => a - b);
+  const radius = r[r.length - 1], core = r[Math.floor(r.length * 0.7)];
+  const used = new Set(seq);
+  const near: number[] = [];
+  for (let j = 1; j <= K; j++) if (!used.has(j) && M[0][j] <= radius * 1.4) near.push(j);
+  if (!near.length) return seq;
+  const at = (s: number[], k: number) => (k < 0 ? 0 : k >= s.length ? (loop ? 0 : -1) : s[k]);
+  const edge = (a: number, b: number) => (b === -1 ? 0 : M[a][b]);
+  for (let pass = 0, improved = true; pass < 6 && improved; pass++) {
+    improved = false;
+    for (let i = 0; i < seq.length; i++) {
+      if (M[0][seq[i]] <= core) continue;
+      const prev = at(seq, i - 1), nxt = at(seq, i + 1);
+      const removeGain = edge(prev, seq[i]) + edge(seq[i], nxt) - edge(prev, nxt);
+      const rest = [...seq.slice(0, i), ...seq.slice(i + 1)];
+      let bestJ = -1, bestPos = -1, bestAdd = Infinity;
+      for (const j of near) {
+        if (used.has(j)) continue;
+        for (let k = 0; k <= rest.length; k++) {
+          const a = at(rest, k - 1), b = at(rest, k);
+          const add = M[a][j] + edge(j, b) - edge(a, b);
+          if (add < bestAdd) { bestAdd = add; bestJ = j; bestPos = k; }
+        }
+      }
+      if (bestJ > 0 && bestAdd + 5 < removeGain) {
+        used.delete(seq[i]); used.add(bestJ);
+        rest.splice(bestPos, 0, bestJ); seq = rest; improved = true;
+      }
+    }
+    seq = improve(seq, M, loop);
+  }
+  return seq.length <= EXACT_MAX ? orderSet(seq, M, loop) : seq;
+}
+
+/**
+ * Fit as many docks as possible into a time budget (seconds), counting ~1 minute at each dock
+ * and the ride back if it's a loop. 'sweep' grows outward from the start; 'fastest' always adds
+ * the cheapest dock next.
+ */
+export function chooseByTime(M: Matrix, budget: number, loop: boolean, strategy: Strategy = 'sweep', perStop = 60) {
+  const K = M.length - 1;
+  const byDist = Array.from({ length: K }, (_, i) => i + 1).sort((a, b) => M[0][a] - M[0][b]);
+  let seq: number[] = [];
+  let cost = 0; // riding seconds of seq
+  /** cheapest place to insert j: [delta, position] */
+  const bestInsert = (s: number[], j: number): [number, number] => {
+    let bd = Infinity, bk = 0;
+    for (let k = 0; k <= s.length; k++) {
+      const prev = k === 0 ? 0 : s[k - 1], next = k < s.length ? s[k] : loop ? 0 : -1;
+      const d = M[prev][j] + (next === -1 ? 0 : M[j][next] - M[prev][next]);
+      if (d < bd) { bd = d; bk = k; }
+    }
+    return [bd, bk];
+  };
+  const fits = (c: number, n: number) => c + perStop * n <= budget;
+  if (strategy === 'sweep') {
+    let misses = 0;
+    for (const j of byDist) {
+      let [d, k] = bestInsert(seq, j);
+      if (!fits(cost + d, seq.length + 1)) {
+        seq = improve(seq, M, loop); cost = pathCost(seq, M, loop);
+        [d, k] = bestInsert(seq, j);
+      }
+      if (fits(cost + d, seq.length + 1)) { seq.splice(k, 0, j); cost += d; misses = 0; }
+      else if (++misses >= 4) break;
+    }
+  } else {
+    const left = new Set(byDist);
+    while (left.size) {
+      let bj = -1, bd = Infinity, bk = 0;
+      for (const j of left) { const [d, k] = bestInsert(seq, j); if (d < bd) { bd = d; bj = j; bk = k; } }
+      if (bj < 0 || !fits(cost + bd, seq.length + 1)) {
+        const imp = improve(seq, M, loop), ic = pathCost(imp, M, loop);
+        if (ic + 0.5 < cost) { seq = imp; cost = ic; continue; }
+        break;
+      }
+      seq.splice(bk, 0, bj); cost += bd; left.delete(bj);
+    }
+  }
+  return seq.length <= EXACT_MAX ? exactOrder(seq, M, loop) : improve(seq, M, loop);
+}
+
 /* ---------- planning ---------- */
 export interface PlanInput {
   strategy?: Strategy;
+  budgetSec?: number; // plan by time instead of a stop count
   start: StartPoint;
   pool: Station[]; // eligible, unvisited docks
   n: number;
@@ -183,7 +275,8 @@ interface OsrmRoute {
   routes: { geometry: { coordinates: [number, number][] }; legs: { distance: number; duration: number; steps: { distance: number; name: string; ref?: string; mode: string; maneuver: { type: string; modifier?: string; exit?: number; bearing_after?: number } }[] }[] }[];
 }
 
-export async function planRoute({ start, pool, n, loop, area, offline, strategy = 'sweep' }: PlanInput): Promise<Plan> {
+export async function planRoute({ start, pool, n, loop, area, offline, strategy = 'sweep', budgetSec }: PlanInput): Promise<Plan> {
+  if (budgetSec) n = TABLE_MAX - 2; // consider as many nearby docks as the routing table allows
   const ranked = pool.map((s) => ({ s, d: haversine(start, s) })).sort((a, b) => a.d - b.d);
   // The routing server's distance table tops out at 100 points (start + 99 docks).
   const useTable = !offline && n + 1 <= TABLE_MAX - 1;
@@ -201,13 +294,14 @@ export async function planRoute({ start, pool, n, loop, area, offline, strategy 
   } catch {
     M = pts.map((a) => pts.map((b) => (haversine(a, b) * DETOUR) / FALLBACK_MPS));
   }
-  const stops = chooseStops(M, n, loop, strategy).map((i) => cand[i - 1]);
+  const picked = budgetSec ? chooseByTime(M, budgetSec, loop, strategy) : chooseStops(M, n, loop, strategy);
+  const stops = picked.map((i) => cand[i - 1]);
   const routed = await routeFor(start, stops, loop, !!offline);
   const legs = routed.legs, geom = routed.geom;
   const approx = routed.approx; // only true if we couldn't get real street routes
   void tableOk;
   return {
-    created: Date.now(), start, loop, approx, area,
+    created: Date.now(), start, loop, approx, area, budgetSec,
     stops: stops.map((s) => ({ id: s.id, name: s.name, lat: s.lat, lon: s.lon, key: s.key })),
     legs, geom, done: [],
   };

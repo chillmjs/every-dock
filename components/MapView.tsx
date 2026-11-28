@@ -14,6 +14,7 @@ import type { Area, LatLon, Plan, StartPoint, Station, VisitedMap } from '@/lib/
 export interface MapApi {
   fit: (pts: LatLon[], maxZoom?: number) => void;
   fly: (p: LatLon, zoom?: number) => void;
+  pan: (p: LatLon) => void;
   resize: () => void;
 }
 
@@ -30,12 +31,14 @@ interface Props {
   selectedDock: string;
   tiles: boolean;
   dark: boolean;
+  newKeys: Set<string>;
   minDocks: number; // unvisited docks with fewer open spots get an orange ring
   bottomInset: () => number;
   leftInset: () => number;
   onDock: (s: Station) => void;
   onArea: (id: string) => void;
   onReady: (api: MapApi) => void;
+  onUserMove?: () => void;
 }
 
 const LABELS: [string, number, number][] = [
@@ -120,8 +123,14 @@ export default function MapView(p: Props) {
         const target = m.project([q.lat, q.lon], z).add([-props.current.leftInset() / 2, props.current.bottomInset() / 2]);
         m.flyTo(m.unproject(target, z), z, { duration: 0.6 });
       },
+      pan: (q) => {
+        const z = m.getZoom();
+        const target = m.project([q.lat, q.lon], z).add([-props.current.leftInset() / 2, props.current.bottomInset() / 2]);
+        m.panTo(m.unproject(target, z), { animate: true, duration: 0.5 });
+      },
       resize: () => m.invalidateSize(),
     });
+    m.on('dragstart', () => props.current.onUserMove?.());
     const rz = () => { const z = m.getZoom(); const r = z < 12 ? 2.4 : z < 13 ? 3.2 : z < 14 ? 4 : z < 15.5 ? 5 : 6; g.current!.dots.eachLayer((l) => (l as L.CircleMarker & { _v?: boolean }).setRadius(((l as L.CircleMarker & { _v?: boolean })._v ? r + 0.8 : r))); };
     m.on('zoomend', rz);
     return () => { m.remove(); map.current = null; };
@@ -146,15 +155,15 @@ export default function MapView(p: Props) {
       const v = !!p.visited[s.key], out = !s.installed || !s.returning, sel = s.id === p.selectedDock;
       const tight = !v && !out && s.docks != null && s.docks < p.minDocks;
       const cm = L.circleMarker([s.lat, s.lon], {
-        renderer: G.dotR, radius: v ? r + 0.8 : r, weight: sel ? 3 : out ? 1.5 : tight ? 2.5 : 1,
-        color: sel ? '#e8312f' : out ? notC : tight ? '#f59e0b' : '#fff', fillColor: v ? '#1a8cff' : notC,
+        renderer: G.dotR, radius: v ? r + 0.8 : !out && p.newKeys.has(s.key) ? r + 1.5 : r, weight: sel ? 3 : out ? 1.5 : tight ? 2.5 : 1,
+        color: sel ? '#e8312f' : out ? notC : tight ? '#f59e0b' : '#fff', fillColor: v ? '#1a8cff' : p.newKeys.has(s.key) ? '#a855f7' : notC,
         fillOpacity: out ? 0 : p.mode === 'areas' ? 0.55 : 0.95, opacity: p.mode === 'areas' ? 0.6 : 1,
       }) as L.CircleMarker & { _v?: boolean };
       cm._v = v;
       cm.on('click', (e) => { L.DomEvent.stopPropagation(e); props.current.onDock(s); });
       cm.addTo(G.dots);
     }
-  }, [p.stations, p.visited, p.mode, p.selectedDock, p.minDocks, dark]);
+  }, [p.stations, p.visited, p.mode, p.selectedDock, p.minDocks, p.newKeys, dark]);
 
   /* neighborhoods */
   useEffect(() => {

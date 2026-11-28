@@ -72,6 +72,7 @@ export interface Plan {
   legs: Leg[];
   geom: [number, number][] | null;
   done: string[];
+  budgetSec?: number;
 }
 
 export interface VisitInfo {
@@ -103,6 +104,8 @@ export interface Prefs {
   skipFull: boolean;
   minDocks: number; // open spots required at each stop when planning
   strategy?: 'sweep' | 'fastest';
+  by?: 'stops' | 'time';
+  minutes?: number;
   nj: boolean;
   ebike: boolean;
   rate: number;
