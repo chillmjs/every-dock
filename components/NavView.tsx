@@ -142,7 +142,7 @@ export default function NavView(p: Props) {
               <div className="navins">
                 <div className="navdist">{fmtDist(toTurn)}</div>
                 <div className="navtxt">{nextTxt.text}{nextTxt.street && <> <b>{nextTxt.street}</b></>}</div>
-                {after && after.d < 120 && next.t !== 'arrive' && <div className="navthen">Then {arrow(after.t, after.m)} {stepText(after, '').street ?? ''}</div>}
+                {after && after.d < 120 && next.t !== 'arrive' && <div className="navthen">{after.t === 'arrive' ? `Then arrive at ${targets[after.leg]?.name ?? 'the dock'}` : <>Then {arrow(after.t, after.m)} {stepText(after, '').street ?? stepText(after, '').text}</>}</div>}
                 {next.walk && <div className="navthen">Walk the bike here</div>}
               </div>
             </>
