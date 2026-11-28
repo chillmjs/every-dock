@@ -45,7 +45,7 @@ export default function NavView(p: Props) {
     if (routing.current || !targets.length) return;
     routing.current = true; lastRoute.current = Date.now();
     try {
-      const r = await navRoute(meRef.current ?? startPt.current, targets);
+      const r = await navRoute(meRef.current ?? startPt.current, targets, plan.via);
       setRoute(r); setErr(''); from.current = 0; offCount.current = 0; said.current = new Set();
       if (why) say(why);
     } catch { setErr("Can't reach the routing server. Retrying…"); }

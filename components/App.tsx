@@ -245,7 +245,7 @@ export default function App() {
     else stops.splice(i, 1);
     setPlanning(true);
     try {
-      const r = await routeFor(plan.start, stops, plan.loop, false, plan.finish);
+      const r = await routeFor(plan.start, stops, plan.loop, false, plan.finish, plan.via);
       setPlan({ ...plan, stops, legs: r.legs, geom: r.geom, approx: r.approx, done: plan.done.filter((d) => d !== stopId) });
       toast(alt && alt.d < 1200 ? `Swapped in ${alt.s.name} (${Math.round(alt.d * 3.281)} ft away)` : `Skipped ${old.name}`);
     } finally { setPlanning(false); }
@@ -397,7 +397,7 @@ export default function App() {
     const first = pool.reduce((b, s) => (haversine(at, s) < haversine(at, b) ? s : b), pool[0]);
     const st: StartPoint = { lat: first.lat, lon: first.lon, label: first.name, sid: first.id };
     setStart(st);
-    doPlan(st, { area: '', style: 'cluster', end: prefs.end === 'open' ? 'subway' : prefs.end });
+    doPlan(st, { area: '', style: 'cluster', by: 'stops', n: Math.max(1, c.ids.filter((id) => id !== first.id).length), end: prefs.end === 'open' ? 'subway' : prefs.end });
   }, [clusters, stations, setStart, doPlan, prefs.end]);
 
   /* in-app turn-by-turn navigation */

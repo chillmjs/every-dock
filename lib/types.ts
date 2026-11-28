@@ -77,6 +77,7 @@ export interface Plan {
   budgetSec?: number;
   finish?: Finish; // extra last leg: drop the bike near home or a subway
   endsNear?: { why: Finish['why']; note: string }; // the last stop already is by home / a train
+  via?: Record<string, LatLon>; // reach this stop (id, or '__finish' / '__start') over this bridge instead of a ferry
 }
 
 export interface Finish extends LatLon {

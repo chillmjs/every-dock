@@ -1,4 +1,5 @@
 import { haversine } from './geo';
+import { bridgesBetween } from './bridges';
 import type { Finish, LatLon, Leg, Plan, StartPoint, Station } from './types';
 
 const OSRM = 'https://routing.openstreetmap.de/routed-bike';
@@ -484,14 +485,22 @@ export async function planRoute({ start, pool, n, loop, area, offline, strategy 
         if ((land[i] === a && land[j] === b) || (land[i] === b && land[j] === a)) M[i][j] = 1e7;
     }
   }
+  // Still a ferry (e.g. home is across the river): send that leg over the closest bridge instead.
+  const via: Record<string, LatLon> = {};
+  for (let pass = 0; pass < 3 && !routed.approx && routed.legs.some((l) => l.ferry); pass++) {
+    const way: LatLon[] = [start, ...stops, ...(loop ? [start] : finish ? [finish] : [])];
+    const ids = [...stops.map((s) => s.id), ...(loop ? ['__start'] : finish ? ['__finish'] : [])];
+    routed.legs.forEach((l, k) => { if (l.ferry) via[ids[k]] = bridgesBetween(way[k], way[k + 1], 3)[pass] ?? via[ids[k]]; });
+    routed = await routeFor(start, stops, loop, !!offline, finish, via);
+  }
   if (!routed.approx && routed.legs.some((l) => l.ferry)) { // last resort: drop the docks across the water
     const keep = stops.filter((s) => landOf(s) === land[0]);
-    if (keep.length && keep.length < stops.length) { stops = keep; routed = await routeFor(start, stops, loop, !!offline, finish); }
+    if (keep.length && keep.length < stops.length) { stops = keep; routed = await routeFor(start, stops, loop, !!offline, finish, via); }
   }
   const legs = routed.legs, geom = routed.geom;
   const approx = routed.approx; // only true if we couldn't get real street routes
   return {
-    created: Date.now(), start, loop, approx, area, budgetSec, finish,
+    created: Date.now(), start, loop, approx, area, budgetSec, finish, ...(Object.keys(via).length ? { via } : {}),
     endsNear: tail && !finish && stops.length && tail.docks.some((d) => d.id === stops[stops.length - 1].id) ? { why: tail.why, note: tail.note(stops[stops.length - 1]) } : undefined,
     stops: stops.map((s) => ({ id: s.id, name: s.name, lat: s.lat, lon: s.lon, key: s.key })),
     legs, geom, done: [],
@@ -499,11 +508,15 @@ export async function planRoute({ start, pool, n, loop, area, offline, strategy 
 }
 
 /** Street route + turn-by-turn for a fixed order of stops (falls back to straight lines). */
-export async function routeFor(start: LatLon, stops: LatLon[], loop: boolean, skip = false, end?: LatLon): Promise<{ legs: Leg[]; geom: [number, number][] | null; approx: boolean }> {
+export async function routeFor(start: LatLon, stops: (LatLon & { id?: string })[], loop: boolean, skip = false, end?: LatLon, via?: Record<string, LatLon>): Promise<{ legs: Leg[]; geom: [number, number][] | null; approx: boolean }> {
   const way = [start, ...stops, ...(loop ? [start] : end ? [end] : [])];
+  // bridge "via" points ride along inside a leg: OSRM's waypoints= says which coordinates start/end legs
+  const ids = [...stops.map((s) => s.id ?? ''), ...(loop ? ['__start'] : end ? ['__finish'] : [])];
+  const pts: LatLon[] = [start], real: number[] = [0];
+  way.slice(1).forEach((p, k) => { const v = via?.[ids[k]]; if (v) pts.push(v); real.push(pts.length); pts.push(p); });
   try {
     if (skip) throw new Error('approx');
-    const r = await getJSON<OsrmRoute>(`${OSRM}/route/v1/bike/${coords(way)}?steps=true&geometries=geojson&overview=full`, 25000);
+    const r = await getJSON<OsrmRoute>(`${OSRM}/route/v1/bike/${coords(pts)}?steps=true&geometries=geojson&overview=full${pts.length > way.length ? `&waypoints=${real.join(';')}` : ''}`, 25000);
     if (r.code !== 'Ok') throw new Error(r.code);
     const rt = r.routes[0];
     return {

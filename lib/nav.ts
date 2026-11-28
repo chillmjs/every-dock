@@ -23,9 +23,10 @@ export interface NavRoute {
 interface OsrmStep { distance: number; duration: number; name: string; ref?: string; mode: string; geometry: { coordinates: [number, number][] }; maneuver: { type: string; modifier?: string; exit?: number; bearing_after?: number; location: [number, number] } }
 
 /** Fresh bike route from where you are through the stops you have left. */
-export async function navRoute(from: LatLon, targets: NavRoute['targets']): Promise<NavRoute> {
-  const way = [from, ...targets];
-  const url = `${OSRM}/route/v1/bike/${way.map((p) => `${p.lon.toFixed(6)},${p.lat.toFixed(6)}`).join(';')}?steps=true&geometries=geojson&overview=full`;
+export async function navRoute(from: LatLon, targets: NavRoute['targets'], via?: Record<string, LatLon>): Promise<NavRoute> {
+  const pts: LatLon[] = [from], real: number[] = [0];
+  for (const tg of targets) { const v = via?.[tg.id]; if (v) pts.push(v); real.push(pts.length); pts.push(tg); }
+  const url = `${OSRM}/route/v1/bike/${pts.map((p) => `${p.lon.toFixed(6)},${p.lat.toFixed(6)}`).join(';')}?steps=true&geometries=geojson&overview=full${pts.length > targets.length + 1 ? `&waypoints=${real.join(';')}` : ''}`;
   const c = new AbortController(); const t = setTimeout(() => c.abort(), 15000);
   try {
     const j = await fetch(url, { signal: c.signal }).then((r) => r.json());
