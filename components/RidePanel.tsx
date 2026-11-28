@@ -144,7 +144,7 @@ export default function RidePanel(p: Props) {
               <div><b>{Math.round((rideSec + plan.stops.length * 60) / 60)}</b><span>minutes</span></div>
             </div>
             <p className="how">
-              {plan.loop ? 'Loop from ' : 'From '}<b>{plan.start.label}</b>{plan.area && areaName(plan.area) ? <> in <b>{areaName(plan.area)}</b></> : null}. {fmtDur(rideSec)} riding plus about a minute at each dock.{' '}
+              {plan.loop ? 'Loop from ' : 'From '}<b>{plan.start.label}</b>{plan.area && areaName(plan.area) ? <> in <b>{areaName(plan.area)}</b></> : null}. {fmtDur(rideSec)} riding (about <b>{(rideSec / 60 / Math.max(1, plan.stops.length)).toFixed(1)} min per new dock</b>) plus a minute at each dock.{' '}
               Classic bike <b>$0</b>, because each leg is its own ride under 45 minutes.{prefs.ebike && prefs.rate > 0 && <> E-bike every leg about <b>${cost.toFixed(2)}</b>.</>}
             </p>
             {plan.approx && <div className="warn">The bike-routing server didn&apos;t answer, so stops are ordered by straight-line distance. Navigate still gives real directions.</div>}

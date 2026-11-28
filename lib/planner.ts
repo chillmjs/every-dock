@@ -20,7 +20,7 @@ const coords = (pts: { lat: number; lon: number }[]) => pts.map((p) => `${p.lon.
 
 /* ---------- ordering ---------- */
 type Matrix = number[][];
-function pathCost(seq: number[], M: Matrix, loop: boolean) {
+export function pathCost(seq: number[], M: Matrix, loop: boolean) {
   let c = 0, prev = 0;
   for (const j of seq) { c += M[prev][j]; prev = j; }
   return loop ? c + M[prev][0] : c;
@@ -44,27 +44,105 @@ function improve(seq: number[], M: Matrix, loop: boolean) {
   }
   return best;
 }
-/** Pick n candidates and an order that minimises total ride time. */
+/** Exact shortest order (Held-Karp DP) from the start through every stop. Fine up to ~12 stops. */
+export function exactOrder(stops: number[], M: Matrix, loop: boolean): number[] {
+  const n = stops.length;
+  if (n <= 1) return stops.slice();
+  const FULL = 1 << n;
+  const dp = new Float64Array(FULL * n).fill(Infinity);
+  const par = new Int8Array(FULL * n).fill(-1);
+  for (let i = 0; i < n; i++) dp[(1 << i) * n + i] = M[0][stops[i]];
+  for (let mask = 1; mask < FULL; mask++) {
+    for (let last = 0; last < n; last++) {
+      const cur = dp[mask * n + last];
+      if (!(mask & (1 << last)) || cur === Infinity) continue;
+      for (let nx = 0; nx < n; nx++) {
+        if (mask & (1 << nx)) continue;
+        const nm = mask | (1 << nx), v = cur + M[stops[last]][stops[nx]];
+        if (v < dp[nm * n + nx]) { dp[nm * n + nx] = v; par[nm * n + nx] = last; }
+      }
+    }
+  }
+  let best = Infinity, end = 0;
+  for (let i = 0; i < n; i++) {
+    const v = dp[(FULL - 1) * n + i] + (loop ? M[stops[i]][0] : 0);
+    if (v < best) { best = v; end = i; }
+  }
+  const order: number[] = [];
+  let mask = FULL - 1, cur = end;
+  while (cur >= 0) { order.push(stops[cur]); const p = par[mask * n + cur]; mask &= ~(1 << cur); cur = p; }
+  return order.reverse();
+}
+
+const EXACT_MAX = 12;
+const bestOrder = (seq: number[], M: Matrix, loop: boolean) => (seq.length <= EXACT_MAX ? exactOrder(seq, M, loop) : improve(seq, M, loop));
+
+/**
+ * Pick n docks and the order that minimises total ride time.
+ * Several greedy chains (seeded from different nearby first stops) are grown, each is improved by
+ * swapping docks in and out, and every candidate set is ordered exactly (or by 2-opt/or-opt for long trips).
+ */
 export function chooseStops(M: Matrix, n: number, loop: boolean) {
   const K = M.length - 1;
-  let seq: number[] = [];
-  const used = new Set<number>();
-  let cur = 0;
-  for (let k = 0; k < n && k < K; k++) {
-    let bj = -1, bd = Infinity;
-    for (let j = 1; j <= K; j++) if (!used.has(j) && M[cur][j] < bd) { bd = M[cur][j]; bj = j; }
-    if (bj < 0) break;
-    seq.push(bj); used.add(bj); cur = bj;
+  n = Math.min(n, K);
+  const seeds = Array.from({ length: K }, (_, i) => i + 1).sort((a, b) => M[0][a] - M[0][b]).slice(0, Math.min(K, n <= 12 ? 6 : 2));
+  let best: number[] = [], bestC = Infinity;
+  for (const seed of seeds) {
+    let seq = [seed];
+    const used = new Set(seq);
+    let cur = seed;
+    while (seq.length < n) {
+      let bj = -1, bd = Infinity;
+      for (let j = 1; j <= K; j++) if (!used.has(j) && M[cur][j] < bd) { bd = M[cur][j]; bj = j; }
+      if (bj < 0) break;
+      seq.push(bj); used.add(bj); cur = bj;
+    }
+    seq = bestOrder(seq, M, loop);
+    let c = pathCost(seq, M, loop);
+    // swap in a better dock where it shortens the trip
+    if (seq.length <= EXACT_MAX) {
+      for (let pass = 0, improved = true; pass < 3 && improved; pass++) {
+        improved = false;
+        for (let i = 0; i < seq.length; i++) for (let j = 1; j <= K; j++) {
+          if (used.has(j)) continue;
+          const cand = seq.slice(); cand[i] = j;
+          if (pathCost(improve(cand, M, loop), M, loop) + 1 < c) {
+            used.delete(seq[i]); used.add(j);
+            seq = bestOrder(cand, M, loop); c = pathCost(seq, M, loop); improved = true;
+          }
+        }
+      }
+    } else {
+      // long trips: O(1) remove / best-insert deltas instead of re-optimising every candidate
+      const at = (s: number[], k: number) => (k < 0 ? 0 : k >= s.length ? (loop ? 0 : -1) : s[k]);
+      const edge = (a: number, b: number) => (b === -1 ? 0 : M[a][b]);
+      for (let pass = 0, improved = true; pass < 4 && improved; pass++) {
+        improved = false;
+        for (let i = 0; i < seq.length; i++) {
+          const prev = at(seq, i - 1), nxt = at(seq, i + 1);
+          const removeGain = edge(prev, seq[i]) + edge(seq[i], nxt) - edge(prev, nxt);
+          const rest = [...seq.slice(0, i), ...seq.slice(i + 1)];
+          let bestJ = -1, bestPos = -1, bestAdd = Infinity;
+          for (let j = 1; j <= K; j++) {
+            if (used.has(j)) continue;
+            for (let k = 0; k <= rest.length; k++) {
+              const a = at(rest, k - 1), b = at(rest, k);
+              const add = M[a][j] + edge(j, b) - edge(a, b);
+              if (add < bestAdd) { bestAdd = add; bestJ = j; bestPos = k; }
+            }
+          }
+          if (bestJ > 0 && bestAdd + 1 < removeGain) {
+            used.delete(seq[i]); used.add(bestJ);
+            rest.splice(bestPos, 0, bestJ); seq = rest; improved = true;
+          }
+        }
+        seq = improve(seq, M, loop);
+      }
+      c = pathCost(seq, M, loop);
+    }
+    if (c < bestC) { bestC = c; best = seq; }
   }
-  seq = improve(seq, M, loop);
-  let bestC = pathCost(seq, M, loop);
-  for (let pass = 0; pass < 2; pass++) for (let i = 0; i < seq.length; i++) for (let j = 1; j <= K; j++) {
-    if (used.has(j)) continue;
-    const cand = seq.slice(); cand[i] = j;
-    const c = pathCost(cand, M, loop);
-    if (c + 1 < bestC) { used.delete(seq[i]); used.add(j); seq = improve(cand, M, loop); bestC = pathCost(seq, M, loop); }
-  }
-  return seq;
+  return best;
 }
 
 /* ---------- planning ---------- */

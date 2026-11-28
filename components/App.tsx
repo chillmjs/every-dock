@@ -15,6 +15,7 @@ import { computeStats, type BakedStats } from '@/lib/stats';
 import { planRoute } from '@/lib/planner';
 import { CB_ORIGIN, isPayload, mergeRides } from '@/lib/sync';
 import { usePersisted } from '@/lib/storage';
+import { useTheme } from '@/lib/theme';
 import { clamp, dayNY } from '@/lib/format';
 import { haversine } from '@/lib/geo';
 import { DEFAULT_PREFS, type Area, type LatLon, type Plan, type Prefs, type Ride, type StartPoint, type Station } from '@/lib/types';
@@ -47,6 +48,7 @@ export default function App() {
   const [planning, setPlanning] = useState(false);
   const [toastMsg, setToastMsg] = useState('');
   const api = useRef<MapApi | null>(null);
+  const theme = useTheme();
   const sheetRef = useRef(sheet);
   sheetRef.current = sheet;
 
@@ -216,7 +218,7 @@ export default function App() {
     <>
       <MapView
         stations={stations} visited={visited} areas={areas} areaPct={areaPct} mode={mode} plan={plan} start={start} me={me}
-        selectedArea={selArea} selectedDock={selDock?.id ?? ''} tiles bottomInset={bottomInset} leftInset={leftInset}
+        selectedArea={selArea} selectedDock={selDock?.id ?? ''} tiles dark={theme.dark} bottomInset={bottomInset} leftInset={leftInset}
         onDock={(s) => setSelDock(s)}
         onArea={(id) => { setSelArea(id); setTab('areas'); if (sheetRef.current === 'peek') setSheet('half'); }}
         onReady={(a) => { api.current = a; }}
@@ -228,6 +230,14 @@ export default function App() {
         </button>
         <button type="button" className={mode === 'areas' ? 'on' : ''} aria-pressed={mode === 'areas'} aria-label="Neighborhood progress view" title="Neighborhood progress" onClick={() => setMode((m) => (m === 'dots' ? 'areas' : 'dots'))}>
           <svg viewBox="0 0 24 24"><path d="M12 3l9 5-9 5-9-5 9-5z" /><path d="M3 13l9 5 9-5" /></svg>
+        </button>
+        <button type="button" aria-label={`Theme: ${theme.pref}. Tap to change.`} title={`Theme: ${theme.pref}`}
+          onClick={() => { const n = theme.cycle(); toast(n === 'system' ? 'Theme: match my device' : n === 'light' ? 'Theme: light' : 'Theme: dark'); }}>
+          {theme.pref === 'light'
+            ? <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4" /><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" /></svg>
+            : theme.pref === 'dark'
+              ? <svg viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" style={{ fill: 'currentColor' }} /></svg>
+              : <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" style={{ fill: 'none' }} /><path d="M12 4a8 8 0 0 1 0 16z" style={{ fill: 'currentColor' }} /></svg>}
         </button>
         <button type="button" aria-label="Show the whole system" title="Whole system" onClick={() => api.current?.fit(stations.filter((s) => s.r === 'N' || prefs.nj))}>
           <svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" /></svg>

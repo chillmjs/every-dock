@@ -8,12 +8,13 @@ Track every Citi Bike dock you've visited, see your progress by neighborhood, an
 - **Map of all ~2,500 docks.** Visited docks are blue. Tap any dock for live bikes and open docks, then start a route there or get directions.
 - **Route planner.** Pick a start (GPS, search, or tap the map), choose any number of stops (1–40), and optionally limit it to one neighborhood.
   1. It gets real bike travel times on the street network (OSRM, bike profile).
-  2. It picks the set of docks and the order with the least total ride time.
+  2. It picks which docks to hit (several greedy starts plus dock swaps) and finds the provably shortest order for up to 12 stops (Held-Karp), using 2-opt/or-opt for longer trips.
   3. It gives turn-by-turn directions for every leg.
 - **Ride mode.** A "Next stop" card with a big Navigate button (Google Maps bike directions) and Got it ✓ to tick docks off as you go.
 - **Areas.** Completion for all 117 neighborhoods plus Jersey City and Hoboken, with a heatmap view on the map. Plan a route inside any area.
 - **Stats.** Hours, miles, money, your e-bike share, streaks, a weekday × hour heatmap, new docks per month, your pace to 100%, top routes and docks.
 - **Sync.** A bookmarklet you run on account.citibikenyc.com pulls new rides into the app. It only adds rides, and rides stay in your browser.
+- **Light / dark / system theme.** Toggle it from the map buttons.
 - **Mobile first.** A bottom sheet with three heights on phones and a side panel on desktop. Add it to your home screen and it runs as a standalone app.
 
 ## Structure

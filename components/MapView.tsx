@@ -29,6 +29,7 @@ interface Props {
   selectedArea: string;
   selectedDock: string;
   tiles: boolean;
+  dark: boolean;
   bottomInset: () => number;
   leftInset: () => number;
   onDock: (s: Station) => void;
@@ -54,7 +55,9 @@ export default function MapView(p: Props) {
   const g = useRef<{ dots: L.LayerGroup; areas: L.GeoJSON | null; route: L.LayerGroup; marks: L.LayerGroup; dotR: L.Canvas } | null>(null);
   const props = useRef(p);
   props.current = p;
-  const dark = typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches;
+  const dark = p.dark;
+  const glRef = useRef<{ setDark: (d: boolean) => void } | null>(null);
+  const baseRef = useRef<L.GeoJSON | null>(null);
 
   /* init once */
   useEffect(() => {
@@ -63,15 +66,16 @@ export default function MapView(p: Props) {
     map.current = m;
     m.attributionControl.setPrefix(false);
     ['base', 'areas', 'dots', 'route'].forEach((n, i) => { m.createPane(n); m.getPane(n)!.style.zIndex = String(250 + i * 60); });
+    const baseStyle = (f?: { properties?: { k?: string } }): L.PathOptions => {
+      const css = getComputedStyle(document.documentElement), d = props.current.dark;
+      return f?.properties?.k === 'ctx'
+        ? { color: 'transparent', fillColor: css.getPropertyValue('--land2').trim() || '#ebe8e1', fillOpacity: 1, weight: 0 }
+        : { color: d ? '#2a3b63' : '#c9c4b8', weight: 1, fillColor: css.getPropertyValue('--land').trim() || '#f7f6f2', fillOpacity: 1 };
+    };
     const drawBase = () => {
       fetch('/data/basemap.json').then((r) => r.json()).then((fc: FeatureCollection) => {
-        const css = getComputedStyle(document.documentElement);
-        L.geoJSON(fc, {
-          pane: 'base', interactive: false,
-          style: (f) => f?.properties?.k === 'ctx'
-            ? { color: 'transparent', fillColor: css.getPropertyValue('--land2').trim() || '#ebe8e1', fillOpacity: 1, weight: 0 }
-            : { color: dark ? '#2a3b63' : '#c9c4b8', weight: 1, fillColor: css.getPropertyValue('--land').trim() || '#f7f6f2', fillOpacity: 1 },
-        }).addTo(m);
+        baseRef.current = L.geoJSON(fc, { pane: 'base', interactive: false, style: (f) => baseStyle(f as { properties?: { k?: string } }) }).addTo(m);
+        glRef.current = { setDark: () => baseRef.current?.setStyle((f) => baseStyle(f as { properties?: { k?: string } })) };
         m.attributionControl.addAttribution('Boundaries: NYC Open Data');
         LABELS.forEach(([t, lat, lon]) => L.marker([lat, lon], { interactive: false, icon: L.divIcon({ className: '', html: `<span class="boroLbl">${t}</span>`, iconSize: [0, 0] }) }).addTo(m));
       }).catch(() => {});
@@ -79,16 +83,20 @@ export default function MapView(p: Props) {
     if (props.current.tiles) {
       // OpenFreeMap vector basemap (no API key): Positron by day, Dark at night.
       try {
-        const gl = maplibreGL({ style: `https://tiles.openfreemap.org/styles/${dark ? 'dark' : 'positron'}`, attributionControl: false }).addTo(m);
+        const styleUrl = (d: boolean) => `https://tiles.openfreemap.org/styles/${d ? 'dark' : 'positron'}`;
+        const gl = maplibreGL({ style: styleUrl(props.current.dark), attributionControl: false }).addTo(m);
         const ml = gl.getMaplibreMap();
         let loaded = false, fails = 0, fellBack = false;
-        ml.on('load', () => {
-          loaded = true;
-          try { // tune the palette to match the app
-            if (ml.getLayer('water')) ml.setPaintProperty('water', 'fill-color', dark ? '#0b1a36' : '#cfe0f1');
-            if (!dark && ml.getLayer('background')) ml.setPaintProperty('background', 'background-color', '#f6f5f1');
+        const tune = () => { // match the app's palette
+          const d = props.current.dark;
+          try {
+            if (ml.getLayer('water')) ml.setPaintProperty('water', 'fill-color', d ? '#0b1a36' : '#cfe0f1');
+            if (!d && ml.getLayer('background')) ml.setPaintProperty('background', 'background-color', '#f6f5f1');
           } catch { /* style changed upstream; keep defaults */ }
-        });
+        };
+        ml.on('load', () => { loaded = true; tune(); });
+        ml.on('style.load', tune);
+        glRef.current = { setDark: (d) => ml.setStyle(styleUrl(d)) };
         const fallback = () => { if (!loaded && !fellBack) { fellBack = true; gl.remove(); drawBase(); } };
         ml.on('error', () => { if (++fails === 3) fallback(); });
         window.setTimeout(fallback, 12000); // basemap service down or very slow: use the built-in map
@@ -118,6 +126,13 @@ export default function MapView(p: Props) {
     return () => { m.remove(); map.current = null; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  /* theme switch */
+  const firstTheme = useRef(true);
+  useEffect(() => {
+    if (firstTheme.current) { firstTheme.current = false; return; }
+    glRef.current?.setDark(dark);
+  }, [dark]);
 
   /* docks */
   useEffect(() => {
