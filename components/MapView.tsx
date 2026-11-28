@@ -117,7 +117,7 @@ export default function MapView(p: Props) {
     L.control.zoom({ position: 'bottomright' }).addTo(m);
     // generous tap tolerance so small dots are easy to hit with a finger
     g.current = { dots: L.layerGroup().addTo(m), areas: null, route: L.layerGroup().addTo(m), marks: L.layerGroup().addTo(m), dotR: L.canvas({ pane: 'dots', padding: 0.4, tolerance: L.Browser.mobile ? 14 : 6 }) };
-    const pad = () => ({ paddingTopLeft: L.point(16 + props.current.leftInset(), 80), paddingBottomRight: L.point(16, 16 + props.current.bottomInset()) });
+    const pad = () => ({ paddingTopLeft: L.point(16 + props.current.leftInset(), props.current.leftInset() ? 80 : 140), paddingBottomRight: L.point(props.current.leftInset() ? 16 : 64, 16 + props.current.bottomInset()) }); // phones: clear the counter + legend on top and the map buttons on the right
     props.current.onReady({
       fit: (pts, maxZoom = 15.5) => { if (pts.length) m.fitBounds(L.latLngBounds(pts.map((q) => [q.lat, q.lon])), { ...pad(), maxZoom }); },
       fly: (q, zoom) => {

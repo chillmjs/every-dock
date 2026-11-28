@@ -475,7 +475,7 @@ export default function App() {
       </div>
       <div className="legend">
         {mode === 'dots'
-          ? <><span className="lg" style={{ ['--c' as string]: '#1a8cff' }}>Visited</span><span className="lg" style={{ ['--c' as string]: '#8b96ab' }}>Not yet</span>{newLeft > 0 && <span className="lg" style={{ ['--c' as string]: '#a855f7' }}>New</span>}{live && prefs.skipFull && <span className="lg ring">Too full now</span>}{plan && <span className="lg" style={{ ['--c' as string]: '#e8312f' }}>Route</span>}</>
+          ? <><span className="lg" style={{ ['--c' as string]: '#1a8cff' }}>Visited</span><span className="lg" style={{ ['--c' as string]: '#8b96ab' }}>Not yet</span>{newLeft > 0 && <span className="lg" style={{ ['--c' as string]: '#a855f7' }}>New</span>}{live && prefs.skipFull && <span className="lg fullring">Too full now</span>}{plan && <span className="lg" style={{ ['--c' as string]: '#e8312f' }}>Route</span>}</>
           : <><span className="lg ramp">0% → 60%+</span><span className="lg" style={{ ['--c' as string]: '#16a34a' }}>Done</span></>}
       </div>
 
@@ -511,7 +511,7 @@ export default function App() {
         )}
         {tab === 'areas' && (
           <AreasPanel progress={progress} selected={selArea} start={start ?? me}
-            campaign={campaign} stations={stations} visited={visited} busy={planning} clusters={clusters} areaName={(id) => areas.find((a) => a.id === id)?.name ?? ''} onRideCluster={rideCluster}
+            campaign={campaign} stations={stations} visited={visited} busy={planning} clusters={clusters} areaName={(id) => areas.find((a) => a.id === id)?.name ?? ''} onRideCluster={rideCluster} onShowCluster={(i) => { const c = clusters[i]; if (!c) return; if (!isDesk()) setSheet('peek'); requestAnimationFrame(() => api.current?.fit([...stations.filter((s) => c.ids.includes(s.id)), ...(c.train ? [c.train.at] : [])], 16)); }}
             onCampaign={startCampaign} onRideCampaign={rideCampaign} onEndCampaign={() => setCampaign(null)}
             onSelect={focusArea}
             onPlanHere={(id) => {
@@ -548,8 +548,8 @@ export default function App() {
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img src={share.url} alt={`${doneCount} of ${stations.length} Citi Bike docks visited`} />
             <div className="shareacts">
-              <button type="button" className="pri" onClick={sendShare}>{typeof navigator !== 'undefined' && 'share' in navigator ? 'Share' : 'Download'}</button>
-              <a href={share.url} download="every-dock.png">Save image</a>
+              {typeof navigator !== 'undefined' && 'share' in navigator && <button type="button" className="pri" onClick={sendShare}>Share</button>}
+              <a href={share.url} download="every-dock.png" className={typeof navigator !== 'undefined' && 'share' in navigator ? '' : 'pri'}>Save image</a>
               <button type="button" onClick={() => setShare(null)}>Close</button>
             </div>
           </div>

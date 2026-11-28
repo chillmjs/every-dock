@@ -35,8 +35,8 @@ textarea{font:13px/1.4 ui-monospace,Menlo,monospace}
 
 /* HUD */
 .hud{position:fixed;z-index:600;top:calc(var(--safeT) + 10px);left:10px;display:flex;align-items:center;gap:10px;padding:6px 14px 6px 6px;border-radius:999px;background:var(--band);color:#fff;border:0;box-shadow:0 4px 18px rgba(0,0,0,.25);text-align:left;min-height:52px}
-.ring{width:40px;height:40px;transform:rotate(-90deg)}
-.ring circle{fill:none;stroke-width:4}
+.hud .ring{width:40px;height:40px;transform:rotate(-90deg)}
+.hud .ring circle{fill:none;stroke-width:4}
 .rbg{stroke:rgba(255,255,255,.22)}.rfg{stroke:var(--vis);stroke-linecap:round;transition:stroke-dashoffset .8s}
 .hud b{font-size:22px}.hud small{font-size:13px;color:#c9d8f5}.hud .pct{font-size:12px;color:#c9d8f5;font-weight:600}
 .hudtxt{line-height:1.05}
@@ -56,6 +56,8 @@ textarea{font:13px/1.4 ui-monospace,Menlo,monospace}
 .sheet[data-state=peek]{transform:translateY(calc(100% - 128px - var(--safeB)))}
 .sheet[data-state=half]{transform:translateY(46%)}
 .sheet[data-state=full]{transform:translateY(0)}
+/* half open: 46% of the sheet is below the screen, so pad the scroll area by that much to keep every control reachable */
+.sheet[data-state=half] .body{padding-bottom:calc((100dvh - var(--safeT) - 64px) * .46 + 24px + var(--safeB))}
 .sheet.drag{transition:none}
 .sheet-top{touch-action:none;flex:none}
 .grab{height:26px;display:grid;place-items:center;cursor:grab;touch-action:none;flex:none}
@@ -238,7 +240,7 @@ table.routes{width:100%;border-collapse:collapse;font-size:14.5px}
 .nwarn{background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.35);border-radius:12px;padding:10px 12px;margin-top:10px;font-size:14px;line-height:1.35}
 .nwarn button{display:block;width:100%;margin-top:8px;min-height:44px;border:0;border-radius:10px;background:#fff;color:var(--red);font-weight:700}
 .chip.warnc{background:color-mix(in srgb,var(--warn) 16%,transparent);color:var(--warn)}
-.inline{display:flex;align-items:center;gap:10px;margin:2px 0 8px 30px}.inline .lab{margin:0;white-space:nowrap}.inline select{min-height:40px}
+.inline{display:flex;align-items:center;gap:10px;margin:2px 0 8px 30px}.inline .lab{margin:0;white-space:nowrap;flex:none}.inline select{min-height:40px;flex:1;min-width:0}
 
 .parts{flex:1 1 100%}.parts summary{min-height:40px;display:flex;align-items:center;font-weight:600;cursor:pointer}.parts div{display:grid;grid-template-columns:repeat(auto-fill,minmax(90px,1fr));gap:6px;margin-top:6px}.parts a{min-height:40px;display:flex;align-items:center;justify-content:center;border:1px solid var(--line);border-radius:10px;text-decoration:none;color:var(--ink);background:var(--bg);font-size:14px;font-weight:600}
 
@@ -248,7 +250,7 @@ table.routes{width:100%;border-collapse:collapse;font-size:14.5px}
 .seg2 button[aria-pressed=true]{border-color:var(--band);box-shadow:inset 0 0 0 1.5px var(--band);background:color-mix(in srgb,var(--band) 8%,var(--bg))}
 :root[data-theme=dark] .seg2 button[aria-pressed=true]{border-color:#5b8de0;box-shadow:inset 0 0 0 1.5px #5b8de0}
 
-.lg.ring::before{background:#8b96ab;box-shadow:0 0 0 2px #f59e0b}
+.lg.fullring::before{background:#8b96ab;box-shadow:0 0 0 2px #f59e0b}
 
 .switch{display:grid;grid-template-columns:auto 1fr;gap:12px;align-items:center;cursor:pointer;background:var(--bg2);border:1px solid var(--line);border-radius:12px;padding:10px 12px;font-size:15px;line-height:1.3}
 .switch .mute{font-size:13px}
@@ -335,7 +337,7 @@ table.routes{width:100%;border-collapse:collapse;font-size:14.5px}
 .navnext small{display:block;font-size:12px;color:var(--mute);font-weight:600;text-transform:uppercase;letter-spacing:.04em}
 .navnext b{display:block;font-size:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .navnext span{font-size:14px;color:var(--mute)}
-.navbot button{min-width:46px;height:46px;border-radius:12px;font-size:20px;padding:0 8px;flex:none}
+.navbot button{min-width:46px;height:46px;border-radius:12px;font-size:14px;font-weight:700;padding:0 10px;flex:none;white-space:nowrap}.navbot button[aria-pressed=false]{color:var(--mute)}
 .navbot .navend{background:var(--red);color:#fff;border:0;font-size:15px;font-weight:700;padding:0 14px}
 .ridectl .navgo{background:#16a34a;border-color:#16a34a}
 @media (min-width:900px){.nav{left:50%;right:auto;width:440px;transform:translateX(-50%)}}
@@ -349,7 +351,18 @@ table.routes{width:100%;border-collapse:collapse;font-size:14.5px}
 .clusters .eyebrow{font-size:12px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:#1a8cff}
 .clusters .mute{margin:2px 0 8px;font-size:13.5px}
 .clusters ol{list-style:none;margin:0;padding:0;display:grid;gap:6px}
-.clusters li{display:flex;align-items:center;gap:10px;padding:8px 10px;border:1px solid var(--line);border-radius:12px;font-size:14px}
+.clusters li{cursor:pointer;display:flex;align-items:center;gap:10px;padding:8px 10px;border:1px solid var(--line);border-radius:12px;font-size:14px}
 .clusters .cnum{min-width:38px;height:38px;border-radius:10px;display:grid;place-items:center;background:#1a8cff;color:#fff;font:700 17px 'Barlow Semi Condensed',sans-serif;flex:none}
 .clusters .cinfo{flex:1;line-height:1.3;min-width:0}
 .clusters button{min-height:36px;padding:0 12px;font-weight:700;white-space:nowrap}
+
+@media (min-width:900px){.sheet[data-state] .body{padding-bottom:calc(24px + var(--safeB))}}
+
+/* navigation on phones: dock name gets its own line, buttons share the row below; no zoom buttons behind the bar */
+.navmode .leaflet-control-zoom{display:none}
+@media (max-width:899px){
+  .navbot{flex-wrap:wrap;row-gap:8px}
+  .navnext{flex:1 1 100%}
+  .navbot button{flex:1}
+  .navbot .navend{flex:1.4}
+}

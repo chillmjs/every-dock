@@ -168,9 +168,9 @@ export default function NavView(p: Props) {
           <b>{target?.name ?? 'Done'}</b>
           <span>{route && fix ? `${fmtDist(legLeft)} · ${Math.max(1, Math.round(legSec / 60))} min` : ' '}</span>
         </div>
-        <button type="button" aria-label={p.muted ? 'Unmute voice' : 'Mute voice'} onClick={p.onMute}>{p.muted ? '🔇' : '🔊'}</button>
-        <button type="button" aria-label="Show the whole route" onClick={p.onOverview}>🗺</button>
-        {target && !isEnd && <button type="button" aria-label="Mark this dock done" onClick={() => p.onDone(target.id)}>✓</button>}
+        <button type="button" aria-pressed={!p.muted} aria-label={p.muted ? 'Turn voice on' : 'Turn voice off'} onClick={p.onMute}>{p.muted ? 'Voice off' : 'Voice on'}</button>
+        <button type="button" aria-label="Show the whole route" onClick={p.onOverview}>Overview</button>
+        {target && !isEnd && arrived !== target.id && <button type="button" aria-label="Mark this dock done" onClick={() => p.onDone(target.id)}>Got it ✓</button>}
         <button type="button" className="navend" onClick={p.onExit}>End</button>
       </div>
     </div>
