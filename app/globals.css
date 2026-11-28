@@ -47,6 +47,7 @@ textarea{font:13px/1.4 ui-monospace,Menlo,monospace}
 .mapbtns svg path{fill:none}
 .mapbtns button.on{background:var(--band)}.mapbtns button.on svg{stroke:#fff}
 .legend{position:fixed;z-index:500;left:10px;top:calc(var(--safeT) + 72px);background:color-mix(in srgb,var(--bg) 92%,transparent);border:1px solid var(--line);border-radius:12px;padding:5px 10px;font-size:12.5px;display:flex;gap:10px;flex-wrap:wrap;max-width:calc(100vw - 80px)}
+.lg{white-space:nowrap}
 .lg::before{content:"";display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:5px;vertical-align:-1px;background:var(--c)}
 .lg.ramp::before{width:44px;border-radius:3px;background:linear-gradient(90deg,#dfe8f6,#1a8cff,#0b3d91)}
 
