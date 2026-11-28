@@ -73,6 +73,7 @@ export default function MapView(p: Props) {
             : { color: dark ? '#2a3b63' : '#c9c4b8', weight: 1, fillColor: css.getPropertyValue('--land').trim() || '#f7f6f2', fillOpacity: 1 },
         }).addTo(m);
         m.attributionControl.addAttribution('Boundaries: NYC Open Data');
+        LABELS.forEach(([t, lat, lon]) => L.marker([lat, lon], { interactive: false, icon: L.divIcon({ className: '', html: `<span class="boroLbl">${t}</span>`, iconSize: [0, 0] }) }).addTo(m));
       }).catch(() => {});
     };
     if (props.current.tiles) {
@@ -98,7 +99,7 @@ export default function MapView(p: Props) {
     } else {
       drawBase();
     }
-    LABELS.forEach(([t, lat, lon]) => L.marker([lat, lon], { interactive: false, icon: L.divIcon({ className: '', html: `<span class="boroLbl">${t}</span>`, iconSize: [0, 0] }) }).addTo(m));
+
     L.control.zoom({ position: 'bottomright' }).addTo(m);
     // generous tap tolerance so small dots are easy to hit with a finger
     g.current = { dots: L.layerGroup().addTo(m), areas: null, route: L.layerGroup().addTo(m), marks: L.layerGroup().addTo(m), dotR: L.canvas({ pane: 'dots', padding: 0.4, tolerance: L.Browser.mobile ? 14 : 6 }) };

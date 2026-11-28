@@ -106,9 +106,13 @@ export default function App() {
   useEffect(() => {
     if (framed.current || !api.current || !stations.length) return;
     framed.current = true;
-    if (plan) api.current.fit([plan.start, ...plan.stops]);
-    else if (start) api.current.fly(start, 14);
-    else api.current.fit(stations.filter((s) => s.r === 'N'));
+    const a = api.current;
+    window.setTimeout(() => { // let the sheet and map settle first
+      a.resize();
+      if (plan) a.fit([plan.start, ...plan.stops]);
+      else if (start) a.fly(start, 14);
+      else a.fit(stations.filter((s) => s.r === 'N'));
+    }, 350);
   }, [stations, plan, start]);
 
   /* actions */
