@@ -1,7 +1,8 @@
 import { haversine } from './geo';
-import type { Leg, Plan, StartPoint, Station } from './types';
+import type { LatLon, Leg, Plan, StartPoint, Station } from './types';
 
 const OSRM = 'https://routing.openstreetmap.de/routed-bike';
+const TABLE_MAX = 100; // FOSSGIS OSRM table limit
 const FALLBACK_MPS = 4.2; // ~9.4 mph, used only when routing is down
 const DETOUR = 1.35;
 
@@ -163,42 +164,53 @@ interface OsrmRoute {
 
 export async function planRoute({ start, pool, n, loop, area, offline }: PlanInput): Promise<Plan> {
   const ranked = pool.map((s) => ({ s, d: haversine(start, s) })).sort((a, b) => a.d - b.d);
-  const cand = ranked.slice(0, Math.min(ranked.length, Math.max(n * 3 + 10, 24), 90)).map((x) => x.s);
+  // The routing server's distance table tops out at 100 points (start + 99 docks).
+  const useTable = !offline && n + 1 <= TABLE_MAX - 1;
+  const K = Math.min(ranked.length, useTable ? Math.min(TABLE_MAX - 1, Math.max(n * 3 + 10, 24)) : Math.max(n * 2, n + 30));
+  const cand = ranked.slice(0, K).map((x) => x.s);
   const pts = [start, ...cand];
-  let approx = !!offline;
   let M: Matrix;
+  let tableOk = false;
   try {
-    if (offline) throw new Error('offline');
+    if (!useTable) throw new Error('too big for the table');
     const j = await getJSON<OsrmTable>(`${OSRM}/table/v1/bike/${coords(pts)}?annotations=duration`);
     if (j.code !== 'Ok') throw new Error(j.code);
     M = j.durations.map((row) => row.map((v) => (v == null ? 1e7 : v)));
+    tableOk = true;
   } catch {
-    approx = true;
     M = pts.map((a) => pts.map((b) => (haversine(a, b) * DETOUR) / FALLBACK_MPS));
   }
   const stops = chooseStops(M, n, loop).map((i) => cand[i - 1]);
-  const way = [start, ...stops, ...(loop ? [start] : [])];
-  let legs: Leg[];
-  let geom: [number, number][] | null = null;
-  try {
-    if (approx) throw new Error('approx');
-    const r = await getJSON<OsrmRoute>(`${OSRM}/route/v1/bike/${coords(way)}?steps=true&geometries=geojson&overview=full`, 25000);
-    if (r.code !== 'Ok') throw new Error(r.code);
-    const rt = r.routes[0];
-    geom = rt.geometry.coordinates.map(([x, y]) => [+y.toFixed(5), +x.toFixed(5)]);
-    legs = rt.legs.map((l) => ({
-      dist: l.distance, dur: l.duration,
-      steps: l.steps.map((s) => ({ t: s.maneuver.type, m: s.maneuver.modifier ?? '', n: s.name || s.ref || '', d: s.distance, ex: s.maneuver.exit, b: s.maneuver.bearing_after, walk: /push/.test(s.mode) })),
-    }));
-  } catch {
-    approx = true;
-    legs = way.slice(1).map((p, i) => { const d = haversine(way[i], p) * DETOUR; return { dist: d, dur: d / FALLBACK_MPS, steps: [] }; });
-  }
+  const routed = await routeFor(start, stops, loop, !!offline);
+  const legs = routed.legs, geom = routed.geom;
+  const approx = routed.approx; // only true if we couldn't get real street routes
+  void tableOk;
   return {
     created: Date.now(), start, loop, approx, area,
     stops: stops.map((s) => ({ id: s.id, name: s.name, lat: s.lat, lon: s.lon, key: s.key })),
     legs, geom, done: [],
   };
+}
+
+/** Street route + turn-by-turn for a fixed order of stops (falls back to straight lines). */
+export async function routeFor(start: LatLon, stops: LatLon[], loop: boolean, skip = false): Promise<{ legs: Leg[]; geom: [number, number][] | null; approx: boolean }> {
+  const way = [start, ...stops, ...(loop ? [start] : [])];
+  try {
+    if (skip) throw new Error('approx');
+    const r = await getJSON<OsrmRoute>(`${OSRM}/route/v1/bike/${coords(way)}?steps=true&geometries=geojson&overview=full`, 25000);
+    if (r.code !== 'Ok') throw new Error(r.code);
+    const rt = r.routes[0];
+    return {
+      approx: false,
+      geom: rt.geometry.coordinates.map(([x, y]) => [+y.toFixed(5), +x.toFixed(5)] as [number, number]),
+      legs: rt.legs.map((l) => ({
+        dist: l.distance, dur: l.duration,
+        steps: l.steps.map((s) => ({ t: s.maneuver.type, m: s.maneuver.modifier ?? '', n: s.name || s.ref || '', d: s.distance, ex: s.maneuver.exit, b: s.maneuver.bearing_after, walk: /push/.test(s.mode) })),
+      })),
+    };
+  } catch {
+    return { approx: true, geom: null, legs: way.slice(1).map((p, i) => { const d = haversine(way[i], p) * DETOUR; return { dist: d, dur: d / FALLBACK_MPS, steps: [] }; }) };
+  }
 }
 
 /** Google Maps bike directions. Phone browsers only honour ~3 waypoints, so callers chunk longer trips. */

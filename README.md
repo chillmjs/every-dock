@@ -6,7 +6,7 @@ Track every Citi Bike dock you've visited, see your progress by neighborhood, an
 
 ## Features
 - **Map of all ~2,500 docks.** Visited docks are blue. Tap any dock for live bikes and open docks, then start a route there or get directions.
-- **Route planner.** Pick a start (GPS, search, or tap the map), choose any number of stops (1–40), and optionally limit it to one neighborhood.
+- **Route planner.** Pick a start (GPS, search, or tap the map), choose any number of stops (1–100), and optionally limit it to one neighborhood.
   1. It gets real bike travel times on the street network (OSRM, bike profile).
   2. It picks which docks to hit (several greedy starts plus dock swaps) and finds the provably shortest order for up to 12 stops (Held-Karp), using 2-opt/or-opt for longer trips.
   3. It gives turn-by-turn directions for every leg.

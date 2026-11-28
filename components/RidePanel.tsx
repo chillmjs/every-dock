@@ -9,7 +9,7 @@ import type { AreaProgress, LatLon, Plan, Prefs, StartPoint, Station } from '@/l
 interface Props {
   stations: Station[]; live: boolean; areas: AreaProgress[]; start: StartPoint | null; plan: Plan | null; prefs: Prefs; planning: boolean; me: LatLon | null;
   onPrefs: (p: Partial<Prefs>) => void; onStart: (s: StartPoint) => void; onLocate: () => void; onPlan: () => void; onReplanFromMe: () => void;
-  onToggleDone: (id: string) => void; onClear: () => void; onFocusStop: (p: LatLon) => void;
+  onToggleDone: (id: string) => void; onSwap: (id: string) => void; onClear: () => void; onFocusStop: (p: LatLon) => void;
 }
 
 const TAX = 1.08875; // NYC sales tax on rides
@@ -55,6 +55,12 @@ export default function RidePanel(p: Props) {
             {fmtDist(plan.legs[curIdx].dist)} · {fmtDur(plan.legs[curIdx].dur)} by bike
             {curStation && p.live && curStation.docks != null && <> · {curStation.docks === 0 ? <b>full right now</b> : plural(curStation.docks, 'open dock')}</>}
           </div>
+          {curStation && p.live && curStation.docks != null && curStation.docks <= 1 && (
+            <div className="nwarn">
+              {curStation.docks === 0 ? <><b>This dock just filled up.</b> You couldn&apos;t dock there right now.</> : <><b>Only 1 open spot left.</b> It might be gone when you arrive.</>}
+              <button type="button" onClick={() => p.onSwap(cur.id)} disabled={p.planning}>Swap for a nearby dock</button>
+            </div>
+          )}
           <div className="acts">
             <a href={gmaps(p.me ?? curFrom, cur)} target="_blank" rel="noopener noreferrer">Navigate ↗</a>
             <button type="button" onClick={() => p.onToggleDone(cur.id)}>Got it ✓</button>
@@ -103,10 +109,10 @@ export default function RidePanel(p: Props) {
         <div>
           <label className="lab" htmlFor="nStops">New docks</label>
           <div className="stepper">
-            <button type="button" aria-label="Fewer stops" onClick={() => p.onPrefs({ n: clamp(prefs.n - 1, 1, 40) })}>−</button>
-            <input id="nStops" type="number" inputMode="numeric" min={1} max={40} value={prefs.n}
-              onChange={(e) => p.onPrefs({ n: clamp(Math.round(+e.target.value || 1), 1, 40) })} />
-            <button type="button" aria-label="More stops" onClick={() => p.onPrefs({ n: clamp(prefs.n + 1, 1, 40) })}>+</button>
+            <button type="button" aria-label="Fewer stops" onClick={() => p.onPrefs({ n: clamp(prefs.n - 1, 1, 100) })}>−</button>
+            <input id="nStops" type="number" inputMode="numeric" min={1} max={100} value={prefs.n}
+              onChange={(e) => p.onPrefs({ n: clamp(Math.round(+e.target.value || 1), 1, 100) })} />
+            <button type="button" aria-label="More stops" onClick={() => p.onPrefs({ n: clamp(prefs.n + 1, 1, 100) })}>+</button>
           </div>
         </div>
         <div>
@@ -125,7 +131,15 @@ export default function RidePanel(p: Props) {
       </div>
       <details className="field opts">
         <summary>Options</summary>
-        <label className="chk"><input type="checkbox" checked={prefs.skipFull} onChange={(e) => p.onPrefs({ skipFull: e.target.checked })} /> Skip docks that are full right now (you can&apos;t dock there)</label>
+        <label className="chk"><input type="checkbox" checked={prefs.skipFull} onChange={(e) => p.onPrefs({ skipFull: e.target.checked })} /> Only plan to docks with room to dock</label>
+        {prefs.skipFull && (
+          <div className="inline">
+            <label className="lab" htmlFor="minDocks">At least</label>
+            <select id="minDocks" value={prefs.minDocks ?? 2} onChange={(e) => p.onPrefs({ minDocks: +e.target.value })}>
+              <option value={1}>1 open spot</option><option value={2}>2 open spots (safer)</option><option value={3}>3 open spots (safest)</option>
+            </select>
+          </div>
+        )}
         <label className="chk"><input type="checkbox" checked={prefs.nj} onChange={(e) => p.onPrefs({ nj: e.target.checked })} /> Include Jersey City &amp; Hoboken</label>
         <label className="chk"><input type="checkbox" checked={prefs.ebike} onChange={(e) => p.onPrefs({ ebike: e.target.checked })} /> Show e-bike cost</label>
         <label className="lab" htmlFor="rate">Your e-bike rate ($/min)</label>
@@ -149,7 +163,9 @@ export default function RidePanel(p: Props) {
             </p>
             {plan.approx && <div className="warn">The bike-routing server didn&apos;t answer, so stops are ordered by straight-line distance. Navigate still gives real directions.</div>}
             <div className="acts2">
-              {tripLinks(plan).map((u, i, all) => <a key={u} href={u} target="_blank" rel="noopener noreferrer">Whole trip{all.length > 1 ? ` ${i + 1}/${all.length}` : ''} ↗</a>)}
+              {(() => { const links = tripLinks(plan); return links.length <= 4
+                ? links.map((u, i) => <a key={u} href={u} target="_blank" rel="noopener noreferrer">Whole trip{links.length > 1 ? ` ${i + 1}/${links.length}` : ''} ↗</a>)
+                : <details className="parts"><summary>Whole trip in Google Maps ({links.length} parts)</summary><div>{links.map((u, i) => <a key={u} href={u} target="_blank" rel="noopener noreferrer">Part {i + 1} ↗</a>)}</div></details>; })()}
               <button type="button" onClick={p.onReplanFromMe}>Re-plan from me</button>
               <button type="button" onClick={p.onClear}>Clear</button>
             </div>
@@ -168,7 +184,7 @@ export default function RidePanel(p: Props) {
                 </header>
                 <div className="chips">
                   {s && p.live && s.docks != null && <>
-                    <span className={`chip ${s.docks === 0 || s.docks <= 2 ? 'bad' : 'ok'}`}>{s.docks === 0 ? 'Full right now' : plural(s.docks, 'open dock')}</span>
+                    <span className={`chip ${s.docks <= 1 ? 'bad' : s.docks <= 3 ? 'warnc' : 'ok'}`}>{s.docks === 0 ? 'Full right now' : s.docks === 1 ? 'Only 1 spot left' : plural(s.docks, 'open dock')}</span>
                     <span className="chip">{plural(s.ebikes ?? 0, 'e-bike')}</span>
                   </>}
                   {l.steps.some((x) => x.walk) && <span className="chip">Walk the bike a bit</span>}
@@ -186,6 +202,7 @@ export default function RidePanel(p: Props) {
                   </details>
                 )}
                 <div className="lacts">
+                  {!isDone && s && p.live && s.docks != null && s.docks <= 1 && <button type="button" onClick={() => p.onSwap(stop.id)} disabled={p.planning}>Swap</button>}
                   <a href={gmaps(from, stop)} target="_blank" rel="noopener noreferrer">Navigate ↗</a>
                   <button type="button" className={isDone ? '' : 'gotit'} onClick={() => p.onToggleDone(stop.id)}>{isDone ? 'Undo' : 'Got it ✓'}</button>
                 </div>

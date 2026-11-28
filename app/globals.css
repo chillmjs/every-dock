@@ -233,3 +233,10 @@ table.routes{width:100%;border-collapse:collapse;font-size:14.5px}
 .hist i{width:100%;background:var(--vis);border-radius:5px 5px 2px 2px;min-height:2px}
 .hist b{font-size:12.5px}.hist span{font-size:11.5px;color:var(--mute)}
 .nudge{border-style:dashed}
+
+.nwarn{background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.35);border-radius:12px;padding:10px 12px;margin-top:10px;font-size:14px;line-height:1.35}
+.nwarn button{display:block;width:100%;margin-top:8px;min-height:44px;border:0;border-radius:10px;background:#fff;color:var(--red);font-weight:700}
+.chip.warnc{background:color-mix(in srgb,var(--warn) 16%,transparent);color:var(--warn)}
+.inline{display:flex;align-items:center;gap:10px;margin:2px 0 8px 30px}.inline .lab{margin:0;white-space:nowrap}.inline select{min-height:40px}
+
+.parts{flex:1 1 100%}.parts summary{min-height:40px;display:flex;align-items:center;font-weight:600;cursor:pointer}.parts div{display:grid;grid-template-columns:repeat(auto-fill,minmax(90px,1fr));gap:6px;margin-top:6px}.parts a{min-height:40px;display:flex;align-items:center;justify-content:center;border:1px solid var(--line);border-radius:10px;text-decoration:none;color:var(--ink);background:var(--bg);font-size:14px;font-weight:600}

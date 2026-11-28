@@ -101,9 +101,10 @@ export interface Prefs {
   end: 'open' | 'loop';
   area: string;
   skipFull: boolean;
+  minDocks: number; // open spots required at each stop when planning
   nj: boolean;
   ebike: boolean;
   rate: number;
 }
 
-export const DEFAULT_PREFS: Prefs = { n: 8, end: 'open', area: '', skipFull: true, nj: false, ebike: true, rate: 0.14 };
+export const DEFAULT_PREFS: Prefs = { n: 8, end: 'open', area: '', skipFull: true, minDocks: 2, nj: false, ebike: true, rate: 0.14 };

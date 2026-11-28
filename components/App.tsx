@@ -12,7 +12,7 @@ import type { MapApi } from './MapView';
 import { areaProgress, assignAreas, loadAreas, loadStations } from '@/lib/stations';
 import { buildVisited } from '@/lib/visited';
 import { computeStats, type BakedStats } from '@/lib/stats';
-import { planRoute } from '@/lib/planner';
+import { planRoute, routeFor } from '@/lib/planner';
 import { CB_ORIGIN, isPayload, mergeRides } from '@/lib/sync';
 import { usePersisted } from '@/lib/storage';
 import { useTheme } from '@/lib/theme';
@@ -86,10 +86,11 @@ export default function App() {
       });
     } catch { /* keep last known */ }
   }, [live, areas]);
-  useEffect(() => {
-    const t = window.setInterval(() => { if (document.visibilityState === 'visible') refreshLive(); }, 60000);
+  const riding = !!plan && plan.done.length < plan.stops.length;
+  useEffect(() => { // every 30s mid-ride, every minute otherwise
+    const t = window.setInterval(() => { if (document.visibilityState === 'visible') refreshLive(); }, riding ? 30000 : 60000);
     return () => window.clearInterval(t);
-  }, [refreshLive]);
+  }, [refreshLive, riding]);
 
   /* derived */
   const visited = useMemo(() => buildVisited(baked, rides, manual), [baked, rides, manual]);
@@ -139,7 +140,7 @@ export default function App() {
     if (visited[s.key]) return false;
     if (live && (!s.installed || !s.returning)) return false;
     if (!p.nj && s.r !== 'N' && !p.area.startsWith('NJ|')) return false;
-    if (p.skipFull && live && s.docks === 0) return false;
+    if (p.skipFull && live && (s.docks ?? 0) < (p.minDocks ?? 2)) return false;
     if (p.area && s.hood !== p.area) return false;
     return true;
   }, [visited, live]);
@@ -153,7 +154,7 @@ export default function App() {
       await refreshLive();
       const pool = stations.filter((s) => eligible(s, p));
       if (!pool.length) { toast(p.area ? 'Every dock in that area is done already 🎉' : 'No unvisited docks match your options'); return; }
-      const next = await planRoute({ start: st, pool, n: clamp(p.n, 1, 40), loop: p.end === 'loop', area: p.area });
+      const next = await planRoute({ start: st, pool, n: clamp(p.n, 1, 100), loop: p.end === 'loop', area: p.area });
       setPlan(next); setTab('plan'); setSheet('half'); setSelDock(null);
       requestAnimationFrame(() => api.current?.fit([next.start, ...next.stops]));
       if (next.stops.length < p.n) toast(`Only ${next.stops.length} unvisited docks fit those options`);
@@ -161,6 +162,26 @@ export default function App() {
       toast(`Couldn't plan that route: ${(e as Error).message}`);
     } finally { setPlanning(false); }
   }, [prefs, start, stations, eligible, refreshLive, setPlan, toast]);
+
+  /** Next stop filled up? Swap it for the nearest unvisited dock that has room, then re-route. */
+  const swapStop = useCallback(async (stopId: string) => {
+    if (!plan) return;
+    const i = plan.stops.findIndex((s) => s.id === stopId); if (i < 0) return;
+    const old = plan.stops[i];
+    const inPlan = new Set(plan.stops.map((s) => s.id));
+    const p = { ...prefs, minDocks: Math.max(1, prefs.minDocks ?? 2) };
+    const alt = stations.filter((s) => !inPlan.has(s.id) && eligible(s, { ...p, area: '' }))
+      .map((s) => ({ s, d: haversine(old, s) })).sort((a, b) => a.d - b.d)[0];
+    const stops = plan.stops.slice();
+    if (alt && alt.d < 1200) stops.splice(i, 1, { id: alt.s.id, name: alt.s.name, lat: alt.s.lat, lon: alt.s.lon, key: alt.s.key });
+    else stops.splice(i, 1);
+    setPlanning(true);
+    try {
+      const r = await routeFor(plan.start, stops, plan.loop);
+      setPlan({ ...plan, stops, legs: r.legs, geom: r.geom, approx: r.approx, done: plan.done.filter((d) => d !== stopId) });
+      toast(alt && alt.d < 1200 ? `Swapped in ${alt.s.name} (${Math.round(alt.d * 3.281)} ft away)` : `Skipped ${old.name}`);
+    } finally { setPlanning(false); }
+  }, [plan, prefs, stations, eligible, setPlan, toast]);
 
   const toggleDone = useCallback((stopId: string) => {
     if (!plan) return;
@@ -272,7 +293,7 @@ export default function App() {
             onPrefs={(p) => setPrefs({ ...prefs, ...p })}
             onStart={chooseStart} onLocate={() => locate()} onPlan={() => doPlan()}
             onReplanFromMe={() => locate((p) => doPlan({ ...p, label: 'My location' }))}
-            onToggleDone={toggleDone} onClear={() => setPlan(null)}
+            onToggleDone={toggleDone} onSwap={swapStop} onClear={() => setPlan(null)}
             onFocusStop={(p) => { api.current?.fly(p, 16); if (!isDesk()) setSheet('peek'); }}
           />
         )}
