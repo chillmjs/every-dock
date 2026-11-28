@@ -27,6 +27,8 @@ interface Props {
   plan: Plan | null;
   start: StartPoint | null;
   me: LatLon | null;
+  heading?: number | null;
+  navLine?: [number, number][] | null;
   selectedArea: string;
   selectedDock: string;
   tiles: boolean;
@@ -195,7 +197,12 @@ export default function MapView(p: Props) {
     if (plan) {
       const line: L.LatLngExpression[] = plan.geom ?? [plan.start, ...plan.stops, ...(plan.loop ? [plan.start] : [])].map((q) => [q.lat, q.lon] as [number, number]);
       L.polyline(line, { pane: 'route', color: '#fff', weight: 9, opacity: 0.85, interactive: false }).addTo(G.route);
-      L.polyline(line, { pane: 'route', color: '#e8312f', weight: 5, opacity: 0.95, dashArray: plan.geom ? undefined : '7 7', interactive: false }).addTo(G.route);
+      L.polyline(line, { pane: 'route', color: '#e8312f', weight: 5, opacity: p.navLine ? 0.35 : 0.95, dashArray: plan.geom ? undefined : '7 7', interactive: false }).addTo(G.route);
+      if (p.navLine && p.navLine.length > 1) {
+        L.polyline(p.navLine, { pane: 'route', color: '#fff', weight: 11, opacity: 0.95, interactive: false }).addTo(G.route);
+        L.polyline(p.navLine, { pane: 'route', color: '#1a8cff', weight: 7, opacity: 1, interactive: false }).addTo(G.route);
+      }
+      if (plan.finish) L.marker([plan.finish.lat, plan.finish.lon], { zIndexOffset: 1000, interactive: false, icon: L.divIcon({ className: '', html: `<div class="stopIcon fin">${plan.finish.why === 'home' ? '⌂' : 'M'}</div>`, iconSize: [26, 26], iconAnchor: [13, 13] }) }).addTo(G.route);
       const done = new Set(plan.done), cur = plan.stops.findIndex((s) => !done.has(s.id));
       plan.stops.forEach((s, i) => {
         const cls = done.has(s.id) ? 'done' : i === cur ? 'cur' : '';
@@ -204,14 +211,18 @@ export default function MapView(p: Props) {
           .addTo(G.route);
       });
     }
-  }, [p.plan]);
+  }, [p.plan, p.navLine]);
 
   useEffect(() => {
     const G = g.current; if (!G) return;
     G.marks.clearLayers();
     if (p.start) L.marker([p.start.lat, p.start.lon], { interactive: false, zIndexOffset: 900, icon: L.divIcon({ className: '', html: '<div class="startIcon"></div>', iconSize: [22, 22], iconAnchor: [11, 11] }) }).addTo(G.marks);
-    if (p.me) L.marker([p.me.lat, p.me.lon], { interactive: false, zIndexOffset: 950, icon: L.divIcon({ className: '', html: '<div class="meIcon"></div>', iconSize: [18, 18], iconAnchor: [9, 9] }) }).addTo(G.marks);
-  }, [p.start, p.me]);
+    if (p.me) {
+      const hd = p.heading;
+      const html = hd == null ? '<div class="meIcon"></div>' : `<div class="meIcon dir"><i style="transform:rotate(${Math.round(hd)}deg)"></i></div>`;
+      L.marker([p.me.lat, p.me.lon], { interactive: false, zIndexOffset: 2000, icon: L.divIcon({ className: '', html, iconSize: [18, 18], iconAnchor: [9, 9] }) }).addTo(G.marks);
+    }
+  }, [p.start, p.me, p.heading]);
 
   return <div id="map" ref={el} aria-label="Map of Citi Bike docks" />;
 }

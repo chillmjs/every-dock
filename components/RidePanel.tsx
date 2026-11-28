@@ -11,7 +11,7 @@ interface Props {
   onBike: (kind: 'ebike' | 'classic') => void; onSetHome: (h: StartPoint) => void;
   onPrefs: (p: Partial<Prefs>) => void; onStart: (s: StartPoint) => void; onLocate: () => void; onPlan: () => void; onReplanFromMe: () => void;
   onToggleDone: (id: string) => void; onSwap: (id: string) => void; onClear: () => void;
-  tracking: boolean; follow: boolean; arrivedId: string; onStartRide: () => void; onStopRide: () => void; onFollow: () => void; onFocusStop: (p: LatLon) => void;
+  tracking: boolean; follow: boolean; arrivedId: string; onStartRide: () => void; onNav: () => void; onStopRide: () => void; onFollow: () => void; onFocusStop: (p: LatLon) => void;
 }
 
 const TAX = 1.08875; // NYC sales tax on rides
@@ -79,8 +79,11 @@ export default function RidePanel(p: Props) {
             <button type="button" onClick={() => p.onToggleDone(cur.id)}>Got it ✓</button>
           </div>
           <div className="ridectl">
+            <button type="button" className="navgo" onClick={p.onNav}>➤ Navigate in app <span>turn-by-turn + voice, all stops</span></button>
+          </div>
+          <div className="ridectl">
             {!p.tracking
-              ? <button type="button" onClick={p.onStartRide}>▶ Start ride mode <span>live GPS + auto check-in</span></button>
+              ? <button type="button" onClick={p.onStartRide}>▶ Ride mode <span>GPS check-in, no voice</span></button>
               : <>
                   {!p.follow && <button type="button" onClick={p.onFollow}>◎ Follow me</button>}
                   <button type="button" onClick={p.onStopRide}>■ Stop ride mode</button>

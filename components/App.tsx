@@ -8,6 +8,7 @@ import RidePanel from './RidePanel';
 import AreasPanel from './AreasPanel';
 import StatsPanel from './StatsPanel';
 import SyncPanel from './SyncPanel';
+import NavView from './NavView';
 import type { MapApi } from './MapView';
 import { areaProgress, assignAreas, loadAreas, loadStations } from '@/lib/stations';
 import { buildVisited } from '@/lib/visited';
@@ -56,6 +57,12 @@ export default function App() {
   const [tracking, setTracking] = useState(false);
   const [follow, setFollow] = useState(true);
   const [arrivedId, setArrivedId] = useState('');
+  const [navOn, setNavOn] = useState(false);
+  const [navLine, setNavLine] = useState<[number, number][] | null>(null);
+  const [heading, setHeading] = useState<number | null>(null);
+  const [muted, setMuted] = usePersisted<boolean>('navMuted', false);
+  const [sim, setSim] = useState(false);
+  const navRef = useRef(false); navRef.current = navOn;
   const watchId = useRef<number | null>(null);
   const followRef = useRef(follow); followRef.current = follow;
   const [toastMsg, setToastMsg] = useState('');
@@ -142,8 +149,9 @@ export default function App() {
 
   /* map insets so routes aren't hidden under the sheet */
   const isDesk = () => typeof window !== 'undefined' && window.matchMedia('(min-width: 900px)').matches;
-  const bottomInset = useCallback(() => (isDesk() ? 0 : sheetRef.current === 'peek' ? 140 : sheetRef.current === 'half' ? window.innerHeight * 0.52 : window.innerHeight * 0.85), []);
-  const leftInset = useCallback(() => (isDesk() ? 420 : 0), []);
+  const bottomInset = useCallback(() => (navRef.current ? 0 : isDesk() ? 0 : sheetRef.current === 'peek' ? 140 : sheetRef.current === 'half' ? window.innerHeight * 0.52 : window.innerHeight * 0.85), []);
+  const leftInset = useCallback(() => (isDesk() && !navRef.current ? 420 : 0), []);
+  useEffect(() => { document.documentElement.classList.toggle('navmode', navOn); setTimeout(() => api.current?.resize(), 50); }, [navOn]);
 
   /* first view */
   const framed = useRef(false);
@@ -279,6 +287,7 @@ export default function App() {
       (pos) => {
         const q = { lat: pos.coords.latitude, lon: pos.coords.longitude };
         setMe(q);
+        if (pos.coords.heading != null && !Number.isNaN(pos.coords.heading) && (pos.coords.speed ?? 0) > 0.8) setHeading(pos.coords.heading);
         if (followRef.current) api.current?.pan(q);
       },
       (err) => { toast(err.code === 1 ? 'Location is blocked. Allow it to use ride mode.' : 'Lost your location for a moment'); if (err.code === 1) stopRide(); },
@@ -289,14 +298,14 @@ export default function App() {
   useEffect(() => () => { if (watchId.current != null) navigator.geolocation.clearWatch(watchId.current); }, []);
   const curStop = plan ? plan.stops.find((s) => !plan.done.includes(s.id)) : undefined;
   useEffect(() => {
-    if (!tracking || !me || !curStop || arrivedId === curStop.id) return;
+    if (navOn || !tracking || !me || !curStop || arrivedId === curStop.id) return;
     if (haversine(me, curStop) < 40) {
       setArrivedId(curStop.id);
       try { navigator.vibrate?.([80, 60, 80]); } catch { /* not supported */ }
       toast(`You're at ${curStop.name}. Dock it, then tap Got it`);
       if (sheetRef.current === 'peek') setSheet('half');
     }
-  }, [tracking, me, curStop, arrivedId, toast]);
+  }, [navOn, tracking, me, curStop, arrivedId, toast]);
 
   /* neighborhood campaign: split what's left in an area into a few compact rides */
   const startCampaign = useCallback(async (areaId: string) => {
@@ -374,6 +383,24 @@ export default function App() {
     return () => { window.removeEventListener('online', up); window.removeEventListener('offline', down); };
   }, [toast]);
 
+
+  /* in-app turn-by-turn navigation */
+  useEffect(() => { try { setSim(new URLSearchParams(location.search).has('sim')); } catch { /* ignore */ } }, []);
+  const startNav = useCallback(() => {
+    if (!plan) return;
+    try { window.speechSynthesis?.speak(new SpeechSynthesisUtterance('')); } catch { /* unlock voice on iOS */ }
+    if (!sim) startRide();
+    setFollow(true); setNavOn(true); setSheet('peek'); setSelDock(null);
+    const at = me ?? plan.start;
+    api.current?.fly(at, 17);
+  }, [plan, sim, startRide, me]);
+  const endNav = useCallback(() => {
+    setNavOn(false); setNavLine(null); setHeading(null);
+    try { window.speechSynthesis?.cancel(); } catch { /* ignore */ }
+    if (!sim) stopRide();
+    setSheet('half');
+  }, [sim, stopRide]);
+
   /* sync handshake with the bookmarklet */
   const ridesRef = useRef(rides); ridesRef.current = rides;
   useEffect(() => {
@@ -403,7 +430,7 @@ export default function App() {
   return (
     <>
       <MapView
-        stations={stations} visited={visited} areas={areas} areaPct={areaPct} mode={mode} plan={plan} start={start} me={me}
+        stations={stations} visited={visited} areas={areas} areaPct={areaPct} mode={mode} plan={plan} start={start} me={me} heading={heading} navLine={navLine}
         selectedArea={selArea} selectedDock={selDock?.id ?? ''} newKeys={newKeys} tiles dark={theme.dark} minDocks={live && prefs.skipFull ? (prefs.minDocks ?? 2) : 0} bottomInset={bottomInset} leftInset={leftInset}
         onDock={(s) => setSelDock(s)}
         onArea={(id) => { setSelArea(id); setTab('areas'); if (sheetRef.current === 'peek') setSheet('half'); }}
@@ -461,7 +488,7 @@ export default function App() {
             onStart={chooseStart} onLocate={() => locate()} onPlan={() => doPlan()}
             onReplanFromMe={() => locate((p) => doPlan({ ...p, label: 'My location' }))}
             onToggleDone={toggleDone} onSwap={swapStop} onClear={() => { setPlan(null); stopRide(); }}
-            tracking={tracking} follow={follow} arrivedId={arrivedId} onStartRide={startRide} onStopRide={stopRide}
+            tracking={tracking} follow={follow} arrivedId={arrivedId} onStartRide={startRide} onStopRide={stopRide} onNav={startNav}
             onFollow={() => { setFollow(true); if (me) api.current?.pan(me); }}
             onFocusStop={(p) => { api.current?.fly(p, 16); if (!isDesk()) setSheet('peek'); }}
           />
@@ -486,6 +513,19 @@ export default function App() {
         {tab === 'sync' && <SyncPanel rides={rides.length} syncedAt={syncedAt} manualCount={Object.keys(manual).length} onImport={importRides} onClearManual={() => { setManual({}); toast('Cleared'); }} />}
       </Sheet>
 
+      {navOn && plan && (
+        <NavView plan={plan} me={me} muted={muted} sim={sim}
+          onMute={() => setMuted(!muted)}
+          onDone={(id) => { if (!plan.done.includes(id)) toggleDone(id); }}
+          onExit={endNav}
+          onLine={setNavLine}
+          onSimPos={(q, h) => { setMe(q); setHeading(h); if (followRef.current) api.current?.pan(q); }}
+          onOverview={() => {
+            if (followRef.current) { setFollow(false); api.current?.fit([...(me ? [me] : []), ...plan.stops.filter((s) => !plan.done.includes(s.id)), ...(plan.finish ? [plan.finish] : [])]); }
+            else { setFollow(true); if (me) api.current?.fly(me, 17); }
+          }}
+        />
+      )}
       {share && (
         <div className="sharebox" role="dialog" aria-label="Share your progress" onClick={() => setShare(null)}>
           <div onClick={(e) => e.stopPropagation()}>

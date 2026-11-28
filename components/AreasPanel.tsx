@@ -37,7 +37,7 @@ export default function AreasPanel({ progress, selected, start, onSelect, onPlan
           <div className="campaign">
             <div className="eyebrow">Campaign</div>
             <div className="ctitle">Finish {camp.area.name}</div>
-            <p className="mute">{ridesLeft.length ? <>{ridesLeft.length} of {st.length} rides left · about {minLeft >= 90 ? `${(minLeft / 60).toFixed(1)} h` : `${minLeft} min`} · {camp.total - camp.done} docks</> : <>All done. {camp.area.name} is 100% 🎉</>}</p>
+            <p className="mute">{ridesLeft.length ? <>{ridesLeft.length} of {st.length} rides left · about {minLeft >= 90 ? `${(minLeft / 60).toFixed(1)} h` : `${minLeft} min`} · {st.reduce((a, r) => a + r.left, 0)} docks</> : <>All done. {camp.area.name} is 100% 🎉</>}</p>
             <ol className="clist">
               {st.map((r, i) => (
                 <li key={i} className={r.left ? '' : 'done'}>
