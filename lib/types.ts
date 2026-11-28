@@ -102,6 +102,7 @@ export interface Prefs {
   area: string;
   skipFull: boolean;
   minDocks: number; // open spots required at each stop when planning
+  strategy?: 'sweep' | 'fastest';
   nj: boolean;
   ebike: boolean;
   rate: number;

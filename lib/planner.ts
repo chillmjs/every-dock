@@ -78,14 +78,34 @@ export function exactOrder(stops: number[], M: Matrix, loop: boolean): number[] 
 const EXACT_MAX = 12;
 const bestOrder = (seq: number[], M: Matrix, loop: boolean) => (seq.length <= EXACT_MAX ? exactOrder(seq, M, loop) : improve(seq, M, loop));
 
+export type Strategy = 'sweep' | 'fastest';
+
+/** Nearest-neighbour chain over a fixed set, then 2-opt/or-opt (or exact for small sets). */
+function orderSet(set: number[], M: Matrix, loop: boolean) {
+  if (set.length <= EXACT_MAX) return exactOrder(set, M, loop);
+  const left = new Set(set), seq: number[] = [];
+  let cur = 0;
+  while (left.size) {
+    let bj = -1, bd = Infinity;
+    for (const j of left) if (M[cur][j] < bd) { bd = M[cur][j]; bj = j; }
+    seq.push(bj); left.delete(bj); cur = bj;
+  }
+  return improve(seq, M, loop);
+}
+
 /**
- * Pick n docks and the order that minimises total ride time.
- * Several greedy chains (seeded from different nearby first stops) are grown, each is improved by
- * swapping docks in and out, and every candidate set is ordered exactly (or by 2-opt/or-opt for long trips).
+ * Pick n docks and an order.
+ * - 'sweep' (default): the n unvisited docks closest to your start by bike, so you clear the area with no gaps,
+ *   then the shortest order through them (exact up to 12 stops).
+ * - 'fastest': the fewest riding minutes per dock, even if that skips a dock that needs a small detour.
  */
-export function chooseStops(M: Matrix, n: number, loop: boolean) {
+export function chooseStops(M: Matrix, n: number, loop: boolean, strategy: Strategy = 'sweep') {
   const K = M.length - 1;
   n = Math.min(n, K);
+  if (strategy === 'sweep') {
+    const set = Array.from({ length: K }, (_, i) => i + 1).sort((a, b) => M[0][a] - M[0][b]).slice(0, n);
+    return orderSet(set, M, loop);
+  }
   const seeds = Array.from({ length: K }, (_, i) => i + 1).sort((a, b) => M[0][a] - M[0][b]).slice(0, Math.min(K, n <= 12 ? 6 : 2));
   let best: number[] = [], bestC = Infinity;
   for (const seed of seeds) {
@@ -148,6 +168,7 @@ export function chooseStops(M: Matrix, n: number, loop: boolean) {
 
 /* ---------- planning ---------- */
 export interface PlanInput {
+  strategy?: Strategy;
   start: StartPoint;
   pool: Station[]; // eligible, unvisited docks
   n: number;
@@ -162,7 +183,7 @@ interface OsrmRoute {
   routes: { geometry: { coordinates: [number, number][] }; legs: { distance: number; duration: number; steps: { distance: number; name: string; ref?: string; mode: string; maneuver: { type: string; modifier?: string; exit?: number; bearing_after?: number } }[] }[] }[];
 }
 
-export async function planRoute({ start, pool, n, loop, area, offline }: PlanInput): Promise<Plan> {
+export async function planRoute({ start, pool, n, loop, area, offline, strategy = 'sweep' }: PlanInput): Promise<Plan> {
   const ranked = pool.map((s) => ({ s, d: haversine(start, s) })).sort((a, b) => a.d - b.d);
   // The routing server's distance table tops out at 100 points (start + 99 docks).
   const useTable = !offline && n + 1 <= TABLE_MAX - 1;
@@ -180,7 +201,7 @@ export async function planRoute({ start, pool, n, loop, area, offline }: PlanInp
   } catch {
     M = pts.map((a) => pts.map((b) => (haversine(a, b) * DETOUR) / FALLBACK_MPS));
   }
-  const stops = chooseStops(M, n, loop).map((i) => cand[i - 1]);
+  const stops = chooseStops(M, n, loop, strategy).map((i) => cand[i - 1]);
   const routed = await routeFor(start, stops, loop, !!offline);
   const legs = routed.legs, geom = routed.geom;
   const approx = routed.approx; // only true if we couldn't get real street routes

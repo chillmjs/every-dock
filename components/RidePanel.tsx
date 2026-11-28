@@ -129,6 +129,13 @@ export default function RidePanel(p: Props) {
           {sortedAreas.map((a) => <option key={a.area.id} value={a.area.id}>{a.area.name}, {a.area.boro} ({a.total - a.done} left)</option>)}
         </select>
       </div>
+      <div className="field">
+        <span className="lab">Route style</span>
+        <div className="seg2" role="group" aria-label="Route style">
+          <button type="button" aria-pressed={(prefs.strategy ?? 'sweep') === 'sweep'} onClick={() => p.onPrefs({ strategy: 'sweep' })}><b>Clear the area</b><span>Every dock near you, no gaps</span></button>
+          <button type="button" aria-pressed={prefs.strategy === 'fastest'} onClick={() => p.onPrefs({ strategy: 'fastest' })}><b>Fastest per dock</b><span>Fewest minutes, may skip some</span></button>
+        </div>
+      </div>
       <details className="field opts">
         <summary>Options</summary>
         <label className="chk"><input type="checkbox" checked={prefs.skipFull} onChange={(e) => p.onPrefs({ skipFull: e.target.checked })} /> Only plan to docks with room to dock</label>

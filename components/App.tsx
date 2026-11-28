@@ -154,7 +154,7 @@ export default function App() {
       await refreshLive();
       const pool = stations.filter((s) => eligible(s, p));
       if (!pool.length) { toast(p.area ? 'Every dock in that area is done already 🎉' : 'No unvisited docks match your options'); return; }
-      const next = await planRoute({ start: st, pool, n: clamp(p.n, 1, 100), loop: p.end === 'loop', area: p.area });
+      const next = await planRoute({ start: st, pool, n: clamp(p.n, 1, 100), loop: p.end === 'loop', area: p.area, strategy: p.strategy ?? 'sweep' });
       setPlan(next); setTab('plan'); setSheet('half'); setSelDock(null);
       requestAnimationFrame(() => api.current?.fit([next.start, ...next.stops]));
       if (next.stops.length < p.n) toast(`Only ${next.stops.length} unvisited docks fit those options`);
