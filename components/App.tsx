@@ -15,7 +15,7 @@ import { buildVisited } from '@/lib/visited';
 import { computeStats, type BakedStats } from '@/lib/stats';
 import { landOf, planRoute, routeFor, type FinishTarget } from '@/lib/planner';
 import { planCampaign } from '@/lib/campaign';
-import { docksNear, docksNearSubway, loadSubway, walkMin } from '@/lib/subway';
+import { docksNear, docksNearSubway, lines, loadSubway, walkMin } from '@/lib/subway';
 import { drawCard } from '@/lib/shareCard';
 import { CB_ORIGIN, isPayload, mergeRides } from '@/lib/sync';
 import { usePersisted } from '@/lib/storage';
@@ -215,10 +215,10 @@ export default function App() {
         try {
           const sub = docksNearSubway(stations, await loadSubway());
           const tag = new Map(sub.map((x) => [x.s.id, x]));
-          finishAt = { why: 'subway', docks: sub.map((x) => x.s), note: (d) => { const x = tag.get(d.id); return x ? `${walkMin(x.d)} min walk to ${x.stop[0]}${x.stop[1] ? ` (${x.stop[1].replace(/ /g, '·')})` : ''}` : 'near the subway'; } };
-        } catch { toast("Couldn't load subway stations, so it ends at the last dock"); }
+          finishAt = { why: 'subway', docks: sub.map((x) => x.s), note: (d) => { const x = tag.get(d.id); return x ? `${walkMin(x.d)} min walk to ${x.stop[0]}${x.stop[1] ? ` (${lines(x.stop[1])})` : ''}` : 'near a train'; } };
+        } catch { toast("Couldn't load train stations, so it ends at the last dock"); }
       }
-      const next = await planRoute({ start: st, pool, n: clamp(p.n, 1, 100), loop: p.end === 'loop', area: p.area, strategy: p.strategy ?? 'sweep', budgetSec: byTime ? clamp(p.minutes ?? 45, 10, 600) * 60 : undefined, finishAt, startLand: near ? landOf(near) : undefined });
+      const next = await planRoute({ start: st, pool, n: clamp(p.n, 1, 100), loop: p.end === 'loop', area: p.area, strategy: p.strategy ?? 'sweep', budgetSec: byTime ? clamp(p.minutes ?? 45, 10, 600) * 60 : undefined, finishAt, startLand: near ? landOf(near) : undefined, onProgress: (d, t) => toast(`Getting real bike times… ${d} of ${t}`) });
       setPlan(next); setTab('plan'); setSheet('half'); setSelDock(null);
       requestAnimationFrame(() => api.current?.fit([next.start, ...next.stops, ...(next.finish ? [next.finish] : [])]));
       if (byTime) toast(next.stops.length ? `${next.stops.length} new docks fit in ${p.minutes ?? 45} min` : 'Nothing fits in that time. Try a longer ride.');
@@ -360,15 +360,15 @@ export default function App() {
       return { b, d: ps.reduce((x, p) => x + p.done, 0), t: ps.reduce((x, p) => x + p.total, 0) };
     }).filter((x) => x.t);
     try {
-      const blob = await drawCard({ stations, visited, done: doneCount, total: stations.length, miles: stats?.miles, rides: stats?.rides, areasDone: progress.filter((p) => p.done >= p.total).length, boros });
+      const blob = await drawCard({ stations, visited, done: doneCount, total: stations.length, miles: stats?.miles, rides: stats?.rides, areasDone: progress.filter((p) => p.done >= p.total).length, boros, areas, progress });
       setShare((old) => { if (old) URL.revokeObjectURL(old.url); return { blob, url: URL.createObjectURL(blob) }; });
     } catch { toast("Couldn't draw the card"); }
-  }, [stations, visited, doneCount, stats, progress, toast]);
+  }, [stations, visited, doneCount, stats, progress, areas, toast]);
   const sendShare = useCallback(async () => {
     if (!share) return;
     const file = new File([share.blob], 'every-dock.png', { type: 'image/png' });
     try {
-      if (navigator.canShare?.({ files: [file] })) { await navigator.share({ files: [file], text: `${doneCount} Citi Bike docks and counting` }); return; }
+      if (navigator.canShare?.({ files: [file] })) { await navigator.share({ files: [file], title: 'Every Dock', text: `${doneCount} of ${stations.length} Citi Bike docks and counting 🚲` }); return; }
     } catch { return; /* user closed the share sheet */ }
     const a = document.createElement('a'); a.href = share.url; a.download = 'every-dock.png'; a.click();
   }, [share, doneCount]);

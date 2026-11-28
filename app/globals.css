@@ -339,3 +339,7 @@ table.routes{width:100%;border-collapse:collapse;font-size:14.5px}
 .navbot .navend{background:var(--red);color:#fff;border:0;font-size:15px;font-weight:700;padding:0 14px}
 .ridectl .navgo{background:#16a34a;border-color:#16a34a}
 @media (min-width:900px){.nav{left:50%;right:auto;width:440px;transform:translateX(-50%)}}
+
+.homerow .addr{flex:1 1 100%;position:relative}
+.homerow .addr input{width:100%}
+.addrspin{position:absolute;right:12px;top:50%;transform:translateY(-50%);color:var(--mute)}

@@ -1,10 +1,10 @@
 /* Every Dock service worker: keeps the app, your route, dock data and map tiles usable without signal. */
-const V = 'ed-v1';
+const V = 'ed-v2';
 const SHELL = `${V}-shell`, DATA = `${V}-data`, TILES = `${V}-tiles`;
 const TILE_MAX = 2500;
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(SHELL).then((c) => c.addAll(['/', '/data/hoods.json', '/data/visited.json', '/data/stats.json', '/data/docks-fallback.json', '/data/basemap.json', '/icon.svg', '/maplibre-gl-worker.mjs']).catch(() => {})));
+  e.waitUntil(caches.open(SHELL).then((c) => c.addAll(['/', '/data/hoods.json', '/data/visited.json', '/data/stats.json', '/data/docks-fallback.json', '/data/trains.json', '/data/basemap.json', '/icon.svg', '/maplibre-gl-worker.mjs']).catch(() => {})));
   self.skipWaiting();
 });
 

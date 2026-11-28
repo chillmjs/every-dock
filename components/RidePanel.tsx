@@ -1,5 +1,7 @@
 'use client';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import AddressSearch from './AddressSearch';
+import { geocode, type Place } from '@/lib/geocode';
 import { gmaps, tripLinks } from '@/lib/planner';
 import { instruction, tidySteps } from '@/lib/directions';
 import { clamp, fmtDist, fmtDur, mi, norm, plural } from '@/lib/format';
@@ -31,6 +33,20 @@ export default function RidePanel(p: Props) {
       .sort((a, b) => a.score - b.score).slice(0, 8).map((x) => x.s);
   }, [q, stations, p.start]);
   const pick = (s: Station) => { p.onStart({ lat: s.lat, lon: s.lon, label: s.name, sid: s.id }); setQ(null); };
+  /* addresses and places alongside dock names */
+  const [places, setPlaces] = useState<Place[]>([]);
+  const gctl = useRef<AbortController | null>(null);
+  useEffect(() => {
+    if (q == null || q.trim().length < 4) { setPlaces([]); return; }
+    const t = setTimeout(async () => {
+      gctl.current?.abort(); const c = new AbortController(); gctl.current = c;
+      try { const r = await geocode(q, c.signal); if (!c.signal.aborted) setPlaces(r.slice(0, sugg.length >= 4 ? 3 : 5)); } catch { /* offline */ }
+    }, 300);
+    return () => clearTimeout(t);
+  }, [q, sugg.length]);
+  const pickPlace = (pl: Place) => { p.onStart({ lat: pl.lat, lon: pl.lon, label: pl.label }); setQ(null); setPlaces([]); };
+  const nDock = sugg.length;
+  const all = nDock + places.length;
 
   const startDock = p.start?.sid ? byId.get(p.start.sid) : undefined;
   const sortedAreas = useMemo(() => [...p.areas].filter((a) => a.done < a.total).sort((a, b) => a.area.name.localeCompare(b.area.name)), [p.areas]);
@@ -103,22 +119,27 @@ export default function RidePanel(p: Props) {
       <div className="field">
         <label className="lab" htmlFor="startInput">Start from</label>
         <div className="searchwrap">
-          <input id="startInput" placeholder="Search a dock or tap the map" autoComplete="off" enterKeyHint="search" spellCheck={false}
+          <input id="startInput" placeholder="Search a dock, an address, or tap the map" autoComplete="off" enterKeyHint="search" spellCheck={false}
             value={q ?? p.start?.label ?? ''} onFocus={(e) => { setQ(''); e.currentTarget.select(); }} onBlur={() => setTimeout(() => setQ(null), 150)}
             onChange={(e) => { setQ(e.target.value); setHi(0); }}
             onKeyDown={(e) => {
-              if (e.key === 'ArrowDown') { e.preventDefault(); setHi((h) => Math.min(h + 1, sugg.length - 1)); }
+              if (e.key === 'ArrowDown') { e.preventDefault(); setHi((h) => Math.min(h + 1, all - 1)); }
               else if (e.key === 'ArrowUp') { e.preventDefault(); setHi((h) => Math.max(h - 1, 0)); }
-              else if (e.key === 'Enter' && sugg[hi]) { e.preventDefault(); pick(sugg[hi]); (e.target as HTMLInputElement).blur(); }
+              else if (e.key === 'Enter' && hi < all) { e.preventDefault(); if (hi < nDock) pick(sugg[hi]); else pickPlace(places[hi - nDock]); (e.target as HTMLInputElement).blur(); }
               else if (e.key === 'Escape') (e.target as HTMLInputElement).blur();
             }}
-            role="combobox" aria-expanded={sugg.length > 0} aria-controls="sugg" aria-autocomplete="list" />
+            role="combobox" aria-expanded={all > 0} aria-controls="sugg" aria-autocomplete="list" />
           <button type="button" className="chipbtn" onClick={p.onLocate}>◎ Me</button>
-          {sugg.length > 0 && (
+          {all > 0 && (
             <ul className="sugg" id="sugg" role="listbox">
               {sugg.map((s, i) => (
                 <li key={s.id} role="option" aria-selected={i === hi} onMouseDown={(e) => { e.preventDefault(); pick(s); }}>
-                  <span>{s.name}</span><small>{areaName(s.hood) ?? ''}</small>
+                  <span>🚲 {s.name}</span><small>{areaName(s.hood) ?? ''}</small>
+                </li>
+              ))}
+              {places.map((pl, i) => (
+                <li key={`${pl.lat},${pl.lon}`} role="option" aria-selected={nDock + i === hi} onMouseDown={(e) => { e.preventDefault(); pickPlace(pl); }}>
+                  <span>📍 {pl.label}</span><small>{pl.sub}</small>
                 </li>
               ))}
             </ul>
@@ -165,13 +186,14 @@ export default function RidePanel(p: Props) {
           <label className="lab" htmlFor="endMode">Finish</label>
           <select id="endMode" value={prefs.end} onChange={(e) => p.onPrefs({ end: e.target.value as Prefs['end'] })}>
             <option value="open">At last dock</option><option value="loop">Back at start</option>
-            <option value="subway">Near a subway</option><option value="home">Near home</option>
+            <option value="subway">Near a train</option><option value="home">Near home</option>
           </select>
         </div>
       </div>
       {prefs.end === 'home' && (
         <div className="homerow">
           {prefs.home ? <span>Home: <b>{prefs.home.label}</b></span> : <span className="mute">Set where home is first</span>}
+          <AddressSearch id="homeAddr" placeholder="Type your home address" onPick={(h) => p.onSetHome(h)} />
           <button type="button" disabled={!p.start} onClick={() => p.start && p.onSetHome({ ...p.start, label: p.start.label === 'My location' ? 'Where I was' : p.start.label })}>Use my start</button>
           <button type="button" disabled={!p.me} onClick={() => p.me && p.onSetHome({ ...p.me, label: 'My location' })}>Use where I am</button>
         </div>
@@ -226,7 +248,7 @@ export default function RidePanel(p: Props) {
               <div><b>{Math.round((rideSec + plan.stops.length * 60) / 60)}</b><span>minutes</span></div>
             </div>
             <p className="how">
-              {plan.budgetSec ? <>Fits your <b>{Math.round(plan.budgetSec / 60)} min</b>. </> : null}{plan.loop ? 'Loop from ' : 'From '}<b>{plan.start.label}</b>{plan.finish ? <>, ending {plan.finish.why === 'home' ? 'near home' : 'by the subway'} at <b>{plan.finish.name}</b></> : null}{plan.area && areaName(plan.area) ? <> in <b>{areaName(plan.area)}</b></> : null}. {fmtDur(rideSec)} riding (about <b>{(rideSec / 60 / Math.max(1, plan.stops.length)).toFixed(1)} min per new dock</b>) plus a minute at each dock.{' '}
+              {plan.budgetSec ? <>Fits your <b>{Math.round(plan.budgetSec / 60)} min</b>. </> : null}{plan.loop ? 'Loop from ' : 'From '}<b>{plan.start.label}</b>{plan.finish ? <>, ending {plan.finish.why === 'home' ? 'near home' : 'by a train'} at <b>{plan.finish.name}</b></> : null}{plan.area && areaName(plan.area) ? <> in <b>{areaName(plan.area)}</b></> : null}. {fmtDur(rideSec)} riding (about <b>{(rideSec / 60 / Math.max(1, plan.stops.length)).toFixed(1)} min per new dock</b>) plus a minute at each dock.{' '}
               Classic bike <b>$0</b>, because each leg is its own ride under 45 minutes.{prefs.ebike && prefs.rate > 0 && <> E-bike every leg about <b>${cost.toFixed(2)}</b>.</>}
             </p>
             {plan.approx && <div className="warn">The bike-routing server didn&apos;t answer, so stops are ordered by straight-line distance. Navigate still gives real directions.</div>}

@@ -3,15 +3,24 @@ import type { LatLon, Station, Subway } from './types';
 
 let cache: Promise<Subway[]> | null = null;
 
-/** Subway stations from our API route (falls back to NY Open Data directly). */
+/** Every train stop near Citi Bike: MTA subway (API route, falling back to NY Open Data), plus PATH, LIRR,
+ *  Metro-North, Hudson-Bergen Light Rail and NJ Transit from OpenStreetMap, bundled with the site. */
 export function loadSubway(): Promise<Subway[]> {
-  cache ??= fetch('/api/subway')
+  cache ??= Promise.all([loadMta(), fetch('/data/trains.json').then((r) => r.json() as Promise<Subway[]>).catch(() => [] as Subway[])])
+    .then(([a, b]) => [...a, ...b])
+    .catch((e) => { cache = null; throw e; });
+  return cache;
+}
+
+/** How to show a station's lines: subway letters as "N·W", rail lines by name. */
+export const lines = (r: string) => (/^[A-Z0-9]( [A-Z0-9])*$/.test(r.trim()) ? r.trim().replace(/ /g, '·') : r);
+
+function loadMta(): Promise<Subway[]> {
+  return fetch('/api/subway')
     .then((r) => (r.ok ? r.json() : Promise.reject(r.status)))
     .catch(() => fetch('https://data.ny.gov/resource/39hk-dx4f.json?$limit=2000').then((r) => r.json())
       .then((rows: { stop_name: string; daytime_routes: string; gtfs_latitude: string; gtfs_longitude: string }[]) =>
-        rows.map((r) => [r.stop_name, r.daytime_routes ?? '', +r.gtfs_latitude, +r.gtfs_longitude] as Subway)))
-    .catch((e) => { cache = null; throw e; });
-  return cache;
+        rows.map((r) => [r.stop_name, r.daytime_routes ?? '', +r.gtfs_latitude, +r.gtfs_longitude] as Subway)));
 }
 
 const WALK_MPS = 1.35;
