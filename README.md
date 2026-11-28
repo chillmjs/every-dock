@@ -2,7 +2,7 @@
 
 Track every Citi Bike dock you've visited, see your progress by neighborhood, and plan real bike routes to the docks you haven't hit yet.
 
-**Stack:** Next.js 16 (App Router) · React 19 · TypeScript · Leaflet
+**Stack:** Next.js 16 (App Router) · React 19 · TypeScript · Leaflet + MapLibre GL (OpenFreeMap)
 
 ## Features
 - **Map of all ~2,500 docks.** Visited docks are blue. Tap any dock for live bikes and open docks, then start a route there or get directions.
@@ -57,7 +57,7 @@ Import the repo on vercel.com/new (framework detected as Next.js, no settings ne
 ## Data & credits
 - Docks: Citi Bike GBFS feed
 - Routing: OSRM bike profile on the FOSSGIS server (routing.openstreetmap.de), on OpenStreetMap data. It's free on a fair-use basis.
-- Map tiles: © OpenStreetMap contributors (standard tile server, fair use)
+- Basemap: OpenFreeMap vector tiles (Positron / Dark), © OpenMapTiles © OpenStreetMap contributors. No API key
 - Neighborhood boundaries: NYC Open Data via click_that_hood
 
 ## Privacy

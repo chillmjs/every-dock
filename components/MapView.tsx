@@ -1,6 +1,8 @@
 'use client';
 import 'leaflet/dist/leaflet.css';
+import 'maplibre-gl/dist/maplibre-gl.css';
 import L from 'leaflet';
+import { maplibreGL } from '@maplibre/maplibre-gl-leaflet';
 import { useEffect, useRef } from 'react';
 import type { FeatureCollection } from 'geojson';
 import type { Area, LatLon, Plan, StartPoint, Station, VisitedMap } from '@/lib/types';
@@ -45,7 +47,7 @@ function ramp(p: number, dark: boolean) {
 export default function MapView(p: Props) {
   const el = useRef<HTMLDivElement>(null);
   const map = useRef<L.Map | null>(null);
-  const g = useRef<{ dots: L.LayerGroup; areas: L.GeoJSON | null; route: L.LayerGroup; marks: L.LayerGroup } | null>(null);
+  const g = useRef<{ dots: L.LayerGroup; areas: L.GeoJSON | null; route: L.LayerGroup; marks: L.LayerGroup; dotR: L.Canvas } | null>(null);
   const props = useRef(p);
   props.current = p;
   const dark = typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches;
@@ -70,22 +72,33 @@ export default function MapView(p: Props) {
       }).catch(() => {});
     };
     if (props.current.tiles) {
-      // OpenStreetMap's standard tiles: no key needed. Darkened with a CSS filter in dark mode.
-      const tl = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-        maxZoom: 19, className: 'osm-tiles', crossOrigin: true,
-        attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors · routing <a href="https://project-osrm.org/">OSRM</a> · docks Citi Bike',
-      }).addTo(m);
-      let errors = 0;
-      tl.on('tileerror', () => { if (++errors === 6) { tl.remove(); drawBase(); } }); // tiles down: fall back to the built-in map
+      // OpenFreeMap vector basemap (no API key): Positron by day, Dark at night.
+      try {
+        const gl = maplibreGL({ style: `https://tiles.openfreemap.org/styles/${dark ? 'dark' : 'positron'}`, attributionControl: false }).addTo(m);
+        const ml = gl.getMaplibreMap();
+        let loaded = false, fails = 0;
+        ml.on('load', () => {
+          loaded = true;
+          try { // tune the palette to match the app
+            if (ml.getLayer('water')) ml.setPaintProperty('water', 'fill-color', dark ? '#0b1a36' : '#cfe0f1');
+            if (!dark && ml.getLayer('background')) ml.setPaintProperty('background', 'background-color', '#f6f5f1');
+          } catch { /* style changed upstream; keep defaults */ }
+        });
+        ml.on('error', () => { if (!loaded && ++fails === 3) { gl.remove(); drawBase(); } });
+        m.attributionControl.addAttribution('<a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a> © <a href="https://www.openmaptiles.org/" target="_blank" rel="noopener">OpenMapTiles</a> © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> · routing <a href="https://project-osrm.org/" target="_blank" rel="noopener">OSRM</a>');
+      } catch {
+        drawBase(); // no WebGL: fall back to the built-in map
+      }
     } else {
       drawBase();
     }
     LABELS.forEach(([t, lat, lon]) => L.marker([lat, lon], { interactive: false, icon: L.divIcon({ className: '', html: `<span class="boroLbl">${t}</span>`, iconSize: [0, 0] }) }).addTo(m));
     L.control.zoom({ position: 'bottomright' }).addTo(m);
-    g.current = { dots: L.layerGroup().addTo(m), areas: null, route: L.layerGroup().addTo(m), marks: L.layerGroup().addTo(m) };
+    // generous tap tolerance so small dots are easy to hit with a finger
+    g.current = { dots: L.layerGroup().addTo(m), areas: null, route: L.layerGroup().addTo(m), marks: L.layerGroup().addTo(m), dotR: L.canvas({ pane: 'dots', padding: 0.4, tolerance: L.Browser.mobile ? 14 : 6 }) };
     const pad = () => ({ paddingTopLeft: L.point(16 + props.current.leftInset(), 80), paddingBottomRight: L.point(16, 16 + props.current.bottomInset()) });
     props.current.onReady({
-      fit: (pts, maxZoom = 16) => { if (pts.length) m.fitBounds(L.latLngBounds(pts.map((q) => [q.lat, q.lon])), { ...pad(), maxZoom }); },
+      fit: (pts, maxZoom = 15.5) => { if (pts.length) m.fitBounds(L.latLngBounds(pts.map((q) => [q.lat, q.lon])), { ...pad(), maxZoom }); },
       fly: (q, zoom) => {
         const z = zoom ?? Math.max(m.getZoom(), 15);
         const target = m.project([q.lat, q.lon], z).add([-props.current.leftInset() / 2, props.current.bottomInset() / 2]);
@@ -93,7 +106,7 @@ export default function MapView(p: Props) {
       },
       resize: () => m.invalidateSize(),
     });
-    const rz = () => { const z = m.getZoom(); const r = z < 12 ? 2.2 : z < 13 ? 3 : z < 14 ? 3.8 : z < 15.5 ? 5 : 7; g.current!.dots.eachLayer((l) => (l as L.CircleMarker & { _v?: boolean }).setRadius(((l as L.CircleMarker & { _v?: boolean })._v ? r + 0.8 : r))); };
+    const rz = () => { const z = m.getZoom(); const r = z < 12 ? 2.4 : z < 13 ? 3.2 : z < 14 ? 4 : z < 15.5 ? 5 : 6; g.current!.dots.eachLayer((l) => (l as L.CircleMarker & { _v?: boolean }).setRadius(((l as L.CircleMarker & { _v?: boolean })._v ? r + 0.8 : r))); };
     m.on('zoomend', rz);
     return () => { m.remove(); map.current = null; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -109,7 +122,7 @@ export default function MapView(p: Props) {
     for (const s of sorted) {
       const v = !!p.visited[s.key], out = !s.installed || !s.returning, sel = s.id === p.selectedDock;
       const cm = L.circleMarker([s.lat, s.lon], {
-        pane: 'dots', radius: v ? r + 0.8 : r, weight: sel ? 3 : out ? 1.5 : v ? 1 : 0.5,
+        renderer: G.dotR, radius: v ? r + 0.8 : r, weight: sel ? 3 : out ? 1.5 : 1,
         color: sel ? '#e8312f' : out ? notC : '#fff', fillColor: v ? '#1a8cff' : notC,
         fillOpacity: out ? 0 : p.mode === 'areas' ? 0.55 : 0.95, opacity: p.mode === 'areas' ? 0.6 : 1,
       }) as L.CircleMarker & { _v?: boolean };

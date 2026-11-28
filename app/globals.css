@@ -201,6 +201,6 @@ table.routes{width:100%;border-collapse:collapse;font-size:14.5px}
 .legend{top:calc(var(--safeT) + 70px)}
 .dockcard~.legend{display:none}
 
-/* OpenStreetMap tiles: soften in light mode so the dots pop, invert for dark mode */
-.osm-tiles{filter:saturate(.55) brightness(1.03)}
-@media (prefers-color-scheme:dark){.osm-tiles{filter:invert(1) hue-rotate(180deg) brightness(.9) contrast(.88) saturate(.45)}}
+/* vector basemap sits under Leaflet's overlay panes */
+.leaflet-gl-layer{z-index:200}
+.maplibregl-canvas{outline:none}
