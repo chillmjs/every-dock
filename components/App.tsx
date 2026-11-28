@@ -276,7 +276,7 @@ export default function App() {
             }}
           />
         )}
-        {tab === 'stats' && <StatsPanel stats={stats} stations={stations} visited={visited} progress={progress} />}
+        {tab === 'stats' && <StatsPanel stats={stats} stations={stations} visited={visited} progress={progress} rides={rides} />}
         {tab === 'sync' && <SyncPanel rides={rides.length} syncedAt={syncedAt} manualCount={Object.keys(manual).length} onImport={importRides} onClearManual={() => { setManual({}); toast('Cleared'); }} />}
       </Sheet>
 

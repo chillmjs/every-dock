@@ -141,6 +141,8 @@ export default function MapView(p: Props) {
   /* neighborhoods */
   useEffect(() => {
     const m = map.current, G = g.current; if (!m || !G) return;
+    m.getContainer().classList.toggle('mode-areas', p.mode === 'areas');
+    m.getContainer().classList.toggle('mode-dots', p.mode !== 'areas');
     if (G.areas) { G.areas.remove(); G.areas = null; }
     const shaped = p.areas.filter((a) => a.feature);
     if (!shaped.length) return;
