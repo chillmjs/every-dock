@@ -200,3 +200,7 @@ table.routes{width:100%;border-collapse:collapse;font-size:14.5px}
 .dacts .p1{background:var(--red);border-color:var(--red);color:#fff}
 .legend{top:calc(var(--safeT) + 70px)}
 .dockcard~.legend{display:none}
+
+/* OpenStreetMap tiles: soften in light mode so the dots pop, invert for dark mode */
+.osm-tiles{filter:saturate(.55) brightness(1.03)}
+@media (prefers-color-scheme:dark){.osm-tiles{filter:invert(1) hue-rotate(180deg) brightness(.9) contrast(.88) saturate(.45)}}

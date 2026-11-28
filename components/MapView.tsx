@@ -57,12 +57,7 @@ export default function MapView(p: Props) {
     map.current = m;
     m.attributionControl.setPrefix(false);
     ['base', 'areas', 'dots', 'route'].forEach((n, i) => { m.createPane(n); m.getPane(n)!.style.zIndex = String(250 + i * 60); });
-    if (props.current.tiles) {
-      L.tileLayer(`https://{s}.basemaps.cartocdn.com/${dark ? 'dark_all' : 'rastertiles/voyager'}/{z}/{x}/{y}{r}.png`, {
-        subdomains: 'abcd', maxZoom: 20, detectRetina: true,
-        attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> © <a href="https://carto.com/">CARTO</a> · routing <a href="https://project-osrm.org/">OSRM</a>',
-      }).addTo(m);
-    } else {
+    const drawBase = () => {
       fetch('/data/basemap.json').then((r) => r.json()).then((fc: FeatureCollection) => {
         const css = getComputedStyle(document.documentElement);
         L.geoJSON(fc, {
@@ -71,8 +66,19 @@ export default function MapView(p: Props) {
             ? { color: 'transparent', fillColor: css.getPropertyValue('--land2').trim() || '#ebe8e1', fillOpacity: 1, weight: 0 }
             : { color: dark ? '#2a3b63' : '#c9c4b8', weight: 1, fillColor: css.getPropertyValue('--land').trim() || '#f7f6f2', fillOpacity: 1 },
         }).addTo(m);
-        m.attributionControl.addAttribution('Boundaries: NYC Open Data · Docks: Citi Bike');
+        m.attributionControl.addAttribution('Boundaries: NYC Open Data');
       }).catch(() => {});
+    };
+    if (props.current.tiles) {
+      // OpenStreetMap's standard tiles: no key needed. Darkened with a CSS filter in dark mode.
+      const tl = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        maxZoom: 19, className: 'osm-tiles', crossOrigin: true,
+        attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors · routing <a href="https://project-osrm.org/">OSRM</a> · docks Citi Bike',
+      }).addTo(m);
+      let errors = 0;
+      tl.on('tileerror', () => { if (++errors === 6) { tl.remove(); drawBase(); } }); // tiles down: fall back to the built-in map
+    } else {
+      drawBase();
     }
     LABELS.forEach(([t, lat, lon]) => L.marker([lat, lon], { interactive: false, icon: L.divIcon({ className: '', html: `<span class="boroLbl">${t}</span>`, iconSize: [0, 0] }) }).addTo(m));
     L.control.zoom({ position: 'bottomright' }).addTo(m);

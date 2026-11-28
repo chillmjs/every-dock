@@ -57,7 +57,7 @@ Import the repo on vercel.com/new (framework detected as Next.js, no settings ne
 ## Data & credits
 - Docks: Citi Bike GBFS feed
 - Routing: OSRM bike profile on the FOSSGIS server (routing.openstreetmap.de), on OpenStreetMap data. It's free on a fair-use basis.
-- Map tiles: © OpenStreetMap contributors, © CARTO
+- Map tiles: © OpenStreetMap contributors (standard tile server, fair use)
 - Neighborhood boundaries: NYC Open Data via click_that_hood
 
 ## Privacy
